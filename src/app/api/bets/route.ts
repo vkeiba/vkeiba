@@ -71,13 +71,22 @@ export async function POST(request: Request) {
     // Normalize selection (e.g. for Quinella/Wide/Trio, sort post numbers)
     const normalizedSel = normalizeSelection(bet_type, selection.trim());
 
-    // Check race status
-    const race = db.prepare('SELECT status FROM races WHERE id = ?').get(race_id) as { status: string } | undefined;
+    // Check race status and scheduled post time
+    const race = db.prepare('SELECT status, closes_at FROM races WHERE id = ?').get(race_id) as { status: string; closes_at?: string } | undefined;
     if (!race) {
       return NextResponse.json({ error: 'Race not found' }, { status: 404 });
     }
     if (race.status !== 'OPEN') {
       return NextResponse.json({ error: `Wagers locked! This race is currently ${race.status}.` }, { status: 403 });
+    }
+    if (race.closes_at) {
+      const closeMs = new Date(race.closes_at).getTime();
+      if (!isNaN(closeMs) && Date.now() >= closeMs) {
+        try {
+          db.prepare("UPDATE races SET status = 'LOCKED' WHERE id = ?").run(race_id);
+        } catch {}
+        return NextResponse.json({ error: 'Betting is closed for this race: Post time reached (Gates Locked)!' }, { status: 403 });
+      }
     }
 
     // Atomic transaction for deducting balance and placing bet

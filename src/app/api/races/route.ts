@@ -20,7 +20,20 @@ export async function GET() {
         race_number ASC
     `).all() as unknown as Race[];
 
+    const now = Date.now();
+    const updateLockStmt = db.prepare("UPDATE races SET status = 'LOCKED' WHERE id = ?");
+
     const racesWithDetails = rawRaces.map(race => {
+      // Auto-lock race if closes_at has passed and race is still marked OPEN
+      if (race.status === 'OPEN' && race.closes_at) {
+        const closeMs = new Date(race.closes_at).getTime();
+        if (!isNaN(closeMs) && now >= closeMs) {
+          race.status = 'LOCKED';
+          try {
+            updateLockStmt.run(race.id);
+          } catch {}
+        }
+      }
       const horses = db.prepare(`
         SELECT * FROM horses 
         WHERE race_id = ? 

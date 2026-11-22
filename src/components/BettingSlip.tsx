@@ -87,8 +87,16 @@ export default function BettingSlip({
     }
   }, [selectedHorse, activeTab]);
 
+  // Clock ticker for live countdown to post time
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+
   const numStake = Number(stake) || 0;
-  const isLocked = race?.status !== 'OPEN';
+  const isPostTimePassed = race?.closes_at ? now >= new Date(race.closes_at).getTime() : false;
+  const isLocked = !race || race.status !== 'OPEN' || isPostTimePassed;
 
   // Construct formatted selection
   let formattedSelection = '';
@@ -432,8 +440,14 @@ export default function BettingSlip({
           {/* Lock notice or Submit button */}
           {isLocked ? (
             <div className="p-3 bg-amber-500/10 border border-amber-500/20 rounded-xl text-amber-300 text-xs flex items-center justify-center space-x-2 font-medium">
-              <Clock className="w-4 h-4 animate-spin text-amber-400" />
-              <span>Wagers are LOCKED for this race.</span>
+              <Clock className="w-4 h-4 text-amber-400" />
+              <span>
+                {race?.status === 'SETTLED'
+                  ? 'Official results declared. Race is finished.'
+                  : isPostTimePassed
+                  ? `Post time reached (${race?.post_time ? race.post_time + ' JST' : 'Scheduled start'}). Gates LOCKED!`
+                  : 'Wagers are LOCKED for this race.'}
+              </span>
             </div>
           ) : (
             <button

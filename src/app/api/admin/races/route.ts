@@ -11,7 +11,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Unauthorized: Invalid Admin Secret' }, { status: 401 });
     }
 
-    const { race_number, name, track_name, stream_type, stream_url, horses } = await request.json();
+    const { race_number, name, track_name, stream_type, stream_url, post_time, closes_at, horses } = await request.json();
 
     if (!name || !race_number) {
       return NextResponse.json({ error: 'Race number and name required' }, { status: 400 });
@@ -27,15 +27,17 @@ export async function POST(request: Request) {
     db.exec('BEGIN TRANSACTION;');
     try {
       db.prepare(`
-        INSERT INTO races (id, race_number, name, track_name, stream_type, stream_url, status)
-        VALUES (?, ?, ?, ?, ?, ?, 'OPEN')
+        INSERT INTO races (id, race_number, name, track_name, stream_type, stream_url, status, post_time, closes_at)
+        VALUES (?, ?, ?, ?, ?, ?, 'OPEN', ?, ?)
       `).run(
         raceId,
         Number(race_number),
         name,
         track_name || 'Standard Turf Course',
         stream_type || 'youtube',
-        stream_url || ''
+        stream_url || '',
+        post_time || '',
+        closes_at || ''
       );
 
       const insertHorse = db.prepare(`

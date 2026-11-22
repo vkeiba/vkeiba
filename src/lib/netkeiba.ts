@@ -36,6 +36,9 @@ export interface NetkeibaParsedRace {
   race_number: number;
   name: string;
   track_name: string;
+  post_time?: string;
+  race_date?: string;
+  closes_at?: string;
   horses: NetkeibaParsedRunner[];
 }
 
@@ -47,6 +50,8 @@ export interface NetkeibaDayRaceSummary {
   distance: string;
   runners_count: number;
   track_name: string;
+  race_date?: string;
+  closes_at?: string;
 }
 
 export interface NetkeibaDayVenue {
@@ -118,6 +123,37 @@ export async function parseNetkeibaRace(raceId: string): Promise<NetkeibaParsedR
   const distance = distMatch ? distMatch[1] : '';
   const trackName = `${track} Racecourse — ${distance}`.trim();
 
+  // Post Time and Date
+  const timeMatch = html.match(/<dd[^>]*class=["'][^"']*Race_Data[^"']*["'][^>]*>\s*(\d{1,2}:\d{2})/i);
+  const postTime = timeMatch ? timeMatch[1].trim() : '';
+
+  const MONTHS: Record<string, string> = {
+    jan: '01', feb: '02', mar: '03', apr: '04', may: '05', jun: '06',
+    jul: '07', aug: '08', sep: '09', oct: '10', nov: '11', dec: '12',
+  };
+
+  let raceDate = '';
+  const titleDateMatch = titleText.match(/(\d{1,2})\s+([A-Za-z]{3})\s+(\d{4})/i);
+  if (titleDateMatch) {
+    const day = titleDateMatch[1].padStart(2, '0');
+    const month = MONTHS[titleDateMatch[2].toLowerCase()] || '01';
+    const year = titleDateMatch[3];
+    raceDate = `${year}-${month}-${day}`;
+  } else {
+    const dataDateMatch = html.match(/data-kaisaidate=["'](\d{8})["']/);
+    if (dataDateMatch) {
+      const d = dataDateMatch[1];
+      raceDate = `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}`;
+    }
+  }
+
+  let closesAt = '';
+  if (raceDate && postTime) {
+    try {
+      closesAt = new Date(`${raceDate}T${postTime}:00+09:00`).toISOString();
+    } catch {}
+  }
+
   // 2. Shutuba Table
   const tableMatch = html.match(/<table[^>]*class=["'][^"']*Shutuba_Table[^"']*["'][^>]*>([\s\S]*?)<\/table>/i);
   if (!tableMatch) {
@@ -169,6 +205,9 @@ export async function parseNetkeibaRace(raceId: string): Promise<NetkeibaParsedR
     race_number: raceNum,
     name: raceName,
     track_name: trackName,
+    post_time: postTime,
+    race_date: raceDate,
+    closes_at: closesAt,
     horses,
   };
 }
@@ -250,6 +289,10 @@ export async function parseNetkeibaDayList(url: string): Promise<NetkeibaDayScan
   // Fallback: use whole html if day wraps split didn't isolate it
   const searchContent = targetWrap || html;
 
+  const raceDate = dateStr && dateStr.length === 8
+    ? `${dateStr.slice(0, 4)}-${dateStr.slice(4, 6)}-${dateStr.slice(6, 8)}`
+    : '';
+
   // 3. Extract venues from SlideBoxItems or RaceInfoTop inside the search content
   const slideItems = searchContent.split(/<div class=["']RaceList_SlideBoxItem["']/i);
   const venues: NetkeibaDayVenue[] = [];
@@ -279,14 +322,24 @@ export async function parseNetkeibaDayList(url: string): Promise<NetkeibaDayScan
 
       if (parsed) {
         const rNum = parseInt(parsed[1], 10);
+        const pTime = parsed[3];
+        let closesAt = '';
+        if (raceDate && pTime) {
+          try {
+            closesAt = new Date(`${raceDate}T${pTime}:00+09:00`).toISOString();
+          } catch {}
+        }
+
         raceMap.set(rid, {
           race_id: rid,
           race_number: rNum,
           name: parsed[2].trim(),
-          post_time: parsed[3],
+          post_time: pTime,
           distance: parsed[4],
           runners_count: parseInt(parsed[5], 10),
           track_name: `${vName} Racecourse — ${parsed[4]}`,
+          race_date: raceDate,
+          closes_at: closesAt,
         });
       } else {
         const numMatch = rawText.match(/\bR(\d{1,2})\b/);
@@ -300,6 +353,7 @@ export async function parseNetkeibaDayList(url: string): Promise<NetkeibaDayScan
             distance: '',
             runners_count: 0,
             track_name: `${vName} Racecourse`,
+            race_date: raceDate,
           });
         }
       }

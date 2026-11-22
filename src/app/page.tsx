@@ -8,8 +8,22 @@ import PaddockChat from '@/components/PaddockChat';
 import DeviceSyncModal from '@/components/DeviceSyncModal';
 import ProfileModal from '@/components/ProfileModal';
 import { User, Club, Race, Horse, Bet, getRaceCode } from '@/lib/types';
-import { Lock, CheckCircle2, Flame, RefreshCw, Trophy } from 'lucide-react';
+import { Lock, CheckCircle2, Flame, RefreshCw, Trophy, Clock } from 'lucide-react';
 import Link from 'next/link';
+
+function getRaceCountdown(race: Race | null, nowMs: number) {
+  if (!race?.closes_at) return null;
+  const diff = new Date(race.closes_at).getTime() - nowMs;
+  if (diff <= 0) return { passed: true, text: 'POST TIME REACHED' };
+  const totalSecs = Math.floor(diff / 1000);
+  const hours = Math.floor(totalSecs / 3600);
+  const minutes = Math.floor((totalSecs % 3600) / 60);
+  const seconds = totalSecs % 60;
+  if (hours > 0) {
+    return { passed: false, text: `${hours}h ${minutes}m ${seconds}s` };
+  }
+  return { passed: false, text: `${minutes}m ${seconds.toString().padStart(2, '0')}s` };
+}
 
 export default function HomePage() {
   const [user, setUser] = useState<User | null>(null);
@@ -24,6 +38,13 @@ export default function HomePage() {
   const [isProfileOpen, setIsProfileOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [rightColTab, setRightColTab] = useState<'slip' | 'chat'>('slip');
+
+  // Clock ticker for live countdowns
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
 
   // Initialize or fetch user session
   const initSession = useCallback(async () => {
@@ -146,6 +167,11 @@ export default function HomePage() {
                   }`}
                 >
                   <span>{getRaceCode(r)}</span>
+                  {r.post_time && (
+                    <span className="text-[10px] opacity-75 font-mono ml-0.5">
+                      {r.post_time}
+                    </span>
+                  )}
                   <span
                     className={`w-2 h-2 rounded-full ${
                       r.status === 'OPEN'
@@ -199,29 +225,52 @@ export default function HomePage() {
                       </span>
                       <h1 className="text-xl font-black text-white tracking-tight">{activeRace.name}</h1>
                     </div>
-                    <p className="text-xs text-zinc-400 mt-1">{activeRace.track_name}</p>
+                    <div className="flex flex-wrap items-center gap-2 mt-1">
+                      <p className="text-xs text-zinc-400">{activeRace.track_name}</p>
+                      {activeRace.post_time && (
+                        <span className="text-xs font-mono text-amber-400 font-semibold bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/20">
+                          ⏰ Post: {activeRace.post_time} JST
+                        </span>
+                      )}
+                    </div>
                   </div>
 
                   {/* Status Badge */}
                   <div>
-                    {activeRace.status === 'OPEN' && (
-                      <div className="flex items-center space-x-1.5 px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs font-bold animate-pulse">
-                        <Flame className="w-4 h-4 text-emerald-400" />
-                        <span>WAGERING OPEN</span>
-                      </div>
-                    )}
-                    {activeRace.status === 'LOCKED' && (
-                      <div className="flex items-center space-x-1.5 px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-400 text-xs font-bold">
-                        <Lock className="w-4 h-4 text-amber-400" />
-                        <span>POST TIME — LOCKED</span>
-                      </div>
-                    )}
-                    {activeRace.status === 'SETTLED' && (
-                      <div className="flex items-center space-x-1.5 px-3 py-1 rounded-full bg-purple-500/10 border border-purple-500/30 text-purple-400 text-xs font-bold">
-                        <CheckCircle2 className="w-4 h-4 text-purple-400" />
-                        <span>OFFICIAL RESULTS</span>
-                      </div>
-                    )}
+                    {(() => {
+                      const countdown = getRaceCountdown(activeRace, now);
+                      const isPostTimeReached = countdown?.passed;
+
+                      if (activeRace.status === 'OPEN' && !isPostTimeReached) {
+                        return (
+                          <div className="flex items-center space-x-2 px-3.5 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs font-bold">
+                            <Flame className="w-4 h-4 text-emerald-400 animate-pulse" />
+                            <span>WAGERING OPEN</span>
+                            {countdown && (
+                              <span className="font-mono text-emerald-300 bg-emerald-950/80 px-2 py-0.5 rounded-full border border-emerald-500/30">
+                                ⏱️ Closes in {countdown.text}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      }
+
+                      if (activeRace.status === 'LOCKED' || (activeRace.status === 'OPEN' && isPostTimeReached)) {
+                        return (
+                          <div className="flex items-center space-x-1.5 px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-400 text-xs font-bold">
+                            <Lock className="w-4 h-4 text-amber-400" />
+                            <span>POST TIME REACHED — LOCKED</span>
+                          </div>
+                        );
+                      }
+
+                      return (
+                        <div className="flex items-center space-x-1.5 px-3 py-1 rounded-full bg-purple-500/10 border border-purple-500/30 text-purple-400 text-xs font-bold">
+                          <CheckCircle2 className="w-4 h-4 text-purple-400" />
+                          <span>OFFICIAL RESULTS</span>
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
 

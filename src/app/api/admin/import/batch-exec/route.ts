@@ -49,8 +49,8 @@ export async function POST(request: Request) {
       const checkBetsStmt = db.prepare('SELECT COUNT(*) as count FROM bets WHERE race_id = ?');
       const deleteRaceStmt = db.prepare('DELETE FROM races WHERE id = ?');
       const insertRaceStmt = db.prepare(`
-        INSERT INTO races (id, race_number, name, track_name, stream_type, stream_url, status)
-        VALUES (?, ?, ?, ?, ?, ?, 'OPEN')
+        INSERT INTO races (id, race_number, name, track_name, stream_type, stream_url, status, post_time, closes_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       const insertHorseStmt = db.prepare(`
         INSERT INTO horses (id, race_id, post_position, name, jockey, silk_color, morning_line_odds)
@@ -72,13 +72,19 @@ export async function POST(request: Request) {
           }
         }
 
+        const isExpired = r.closes_at ? Date.now() >= new Date(r.closes_at).getTime() : false;
+        const initialStatus = isExpired ? 'LOCKED' : 'OPEN';
+
         insertRaceStmt.run(
           raceDbId,
           r.race_number,
           r.name,
           r.track_name,
           sType,
-          sUrl
+          sUrl,
+          initialStatus,
+          r.post_time || '',
+          r.closes_at || ''
         );
 
         for (let i = 0; i < r.horses.length; i++) {

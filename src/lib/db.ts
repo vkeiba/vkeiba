@@ -57,6 +57,8 @@ function initSchema(db: DatabaseSync) {
       stream_type TEXT NOT NULL DEFAULT 'youtube',
       stream_url TEXT DEFAULT '',
       status TEXT NOT NULL DEFAULT 'OPEN',
+      post_time TEXT DEFAULT '',
+      closes_at TEXT DEFAULT '',
       created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
 
@@ -98,6 +100,14 @@ function initSchema(db: DatabaseSync) {
       created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
   `);
+
+  // Migrations for existing databases
+  try {
+    db.exec('ALTER TABLE races ADD COLUMN post_time TEXT DEFAULT "";');
+  } catch {}
+  try {
+    db.exec('ALTER TABLE races ADD COLUMN closes_at TEXT DEFAULT "";');
+  } catch {}
 
   // Seed default clubs if empty
   const countStmt = db.prepare('SELECT COUNT(*) as count FROM clubs');

@@ -107,6 +107,7 @@ export default function AdminPage() {
   const [newRaceNum, setNewRaceNum] = useState('11');
   const [newRaceName, setNewRaceName] = useState(PRESET_RACES[0].name);
   const [newTrackName, setNewTrackName] = useState(PRESET_RACES[0].track);
+  const [newPostTime, setNewPostTime] = useState('');
   const [newStreamType, setNewStreamType] = useState<'youtube' | 'kick' | 'none'>('kick');
   const [newStreamUrl, setNewStreamUrl] = useState('https://player.kick.com/b01doghos');
   const [newHorses, setNewHorses] = useState<Partial<Horse>[]>(PRESET_RACES[0].horses);
@@ -139,6 +140,7 @@ export default function AdminPage() {
       setNewRaceNum(r.race_number.toString());
       setNewRaceName(r.name);
       setNewTrackName(r.track_name);
+      if (r.post_time) setNewPostTime(r.post_time);
       setNewHorses(r.horses);
       setNetkeibaUrl('');
       confetti({ particleCount: 40, spread: 60, origin: { y: 0.7 } });
@@ -487,6 +489,7 @@ export default function AdminPage() {
           track_name: newTrackName,
           stream_type: newStreamType,
           stream_url: newStreamUrl,
+          post_time: newPostTime.trim() || undefined,
           horses: newHorses,
         }),
       });
@@ -855,7 +858,14 @@ export default function AdminPage() {
                           {race.status}
                         </span>
                       </div>
-                      <p className="text-xs text-zinc-400">{race.track_name} • {race.horses?.length || 0} Runners</p>
+                      <p className="text-xs text-zinc-400">
+                        {race.track_name} • {race.horses?.length || 0} Runners
+                        {race.post_time && (
+                          <span className="ml-2 font-mono text-amber-400 font-bold bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-500/20">
+                            ⏰ Post: {race.post_time} JST
+                          </span>
+                        )}
+                      </p>
                       <div className="text-[11px] text-zinc-500 font-mono flex flex-wrap gap-x-3 gap-y-1 pt-1">
                         <span>Win: {(race.pools?.win || 0).toLocaleString()}</span>
                         <span>Quinella: {(race.pools?.quinella || 0).toLocaleString()}</span>
@@ -1219,14 +1229,26 @@ export default function AdminPage() {
                   </div>
                 </div>
 
-                <div>
-                  <label className="block text-xs font-semibold text-zinc-400 mb-1">Track & Distance</label>
-                  <input
-                    type="text"
-                    value={newTrackName}
-                    onChange={e => setNewTrackName(e.target.value)}
-                    className="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-white text-xs"
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-semibold text-zinc-400 mb-1">Track & Distance</label>
+                    <input
+                      type="text"
+                      value={newTrackName}
+                      onChange={e => setNewTrackName(e.target.value)}
+                      className="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-white text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-zinc-400 mb-1">Post Time (JST)</label>
+                    <input
+                      type="text"
+                      value={newPostTime}
+                      onChange={e => setNewPostTime(e.target.value)}
+                      placeholder="e.g. 15:40"
+                      className="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-white text-xs font-mono"
+                    />
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-3 gap-3">

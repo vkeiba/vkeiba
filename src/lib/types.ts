@@ -46,6 +46,8 @@ export interface Race {
   stream_type: 'youtube' | 'kick' | 'none';
   stream_url: string;
   status: RaceStatus;
+  post_time?: string;      // Scheduled post time in JST (e.g. '15:40')
+  closes_at?: string;      // ISO 8601 UTC timestamp when betting closes
   created_at: string;
   horses?: Horse[];
   pools?: RacePools;
@@ -132,4 +134,15 @@ export function getRaceCode(race: { race_number: number; track_name?: string }):
     .trim();
   const venue = clean || race.track_name.split(' ')[0] || '';
   return venue ? `${venue} R${race.race_number}` : `R${race.race_number}`;
+}
+
+export function isRaceOpen(race: { status: RaceStatus; closes_at?: string }): boolean {
+  if (race.status !== 'OPEN') return false;
+  if (race.closes_at) {
+    const closeMs = new Date(race.closes_at).getTime();
+    if (!isNaN(closeMs) && Date.now() >= closeMs) {
+      return false;
+    }
+  }
+  return true;
 }

@@ -112,6 +112,31 @@ export async function POST(request: Request) {
     const distance = distMatch ? distMatch[1] : '';
     const trackName = `${track} Racecourse — ${distance}`.trim();
 
+    // Parse Post Time and Date
+    const timeMatch = html.match(/<dd[^>]*class=["'][^"']*Race_Data[^"']*["'][^>]*>\s*(\d{1,2}:\d{2})/i);
+    const postTime = timeMatch ? timeMatch[1].trim() : '';
+
+    const MONTHS: Record<string, string> = {
+      jan: '01', feb: '02', mar: '03', apr: '04', may: '05', jun: '06',
+      jul: '07', aug: '08', sep: '09', oct: '10', nov: '11', dec: '12',
+    };
+
+    let raceDate = '';
+    const titleDateMatch = titleText.match(/(\d{1,2})\s+([A-Za-z]{3})\s+(\d{4})/i);
+    if (titleDateMatch) {
+      const day = titleDateMatch[1].padStart(2, '0');
+      const month = MONTHS[titleDateMatch[2].toLowerCase()] || '01';
+      const year = titleDateMatch[3];
+      raceDate = `${year}-${month}-${day}`;
+    }
+
+    let closesAt = '';
+    if (raceDate && postTime) {
+      try {
+        closesAt = new Date(`${raceDate}T${postTime}:00+09:00`).toISOString();
+      } catch {}
+    }
+
     // 2. Parse Table Rows
     const tableMatch = html.match(/<table[^>]*class=["'][^"']*Shutuba_Table[^"']*["'][^>]*>([\s\S]*?)<\/table>/i);
     if (!tableMatch) {
@@ -180,6 +205,8 @@ export async function POST(request: Request) {
         race_number: raceNum,
         name: raceName,
         track_name: trackName,
+        post_time: postTime,
+        closes_at: closesAt,
         horses,
       },
     });
