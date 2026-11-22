@@ -1,69 +1,404 @@
-import Image from "next/image";
+'use client';
 
-export default function Home() {
+import React, { useState, useEffect, useCallback } from 'react';
+import Navbar from '@/components/Navbar';
+import LiveStreamEmbed from '@/components/LiveStreamEmbed';
+import BettingSlip from '@/components/BettingSlip';
+import PaddockChat from '@/components/PaddockChat';
+import DeviceSyncModal from '@/components/DeviceSyncModal';
+import ProfileModal from '@/components/ProfileModal';
+import { User, Club, Race, Horse, Bet, getRaceCode } from '@/lib/types';
+import { Lock, CheckCircle2, Flame, RefreshCw, Trophy } from 'lucide-react';
+import Link from 'next/link';
+
+export default function HomePage() {
+  const [user, setUser] = useState<User | null>(null);
+  const [clubs, setClubs] = useState<Club[]>([]);
+  const [races, setRaces] = useState<Race[]>([]);
+  const [selectedRaceId, setSelectedRaceId] = useState<string | null>(null);
+  const [selectedHorse, setSelectedHorse] = useState<Horse | null>(null);
+  const [myBets, setMyBets] = useState<Bet[]>([]);
+
+  // Modals
+  const [isSyncOpen, setIsSyncOpen] = useState(false);
+  const [isProfileOpen, setIsProfileOpen] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [rightColTab, setRightColTab] = useState<'slip' | 'chat'>('slip');
+
+  // Initialize or fetch user session
+  const initSession = useCallback(async () => {
+    try {
+      let token = localStorage.getItem('vkeiba_token');
+      if (!token) {
+        // Create brand new anonymous user
+        const res = await fetch('/api/auth/session', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+        });
+        const data = await res.json();
+        if (data.user) {
+          localStorage.setItem('vkeiba_token', data.user.token);
+          setUser(data.user);
+          setClubs(data.clubs || []);
+        }
+      } else {
+        // Retrieve existing session
+        const res = await fetch('/api/auth/session', {
+          headers: { 'x-user-token': token },
+        });
+        const data = await res.json();
+        if (data.user) {
+          setUser(data.user);
+          setClubs(data.clubs || []);
+        } else {
+          // Token invalid, clear and re-init
+          localStorage.removeItem('vkeiba_token');
+        }
+      }
+    } catch (err) {
+      console.error('Failed to init session:', err);
+    }
+  }, []);
+
+  // Fetch races & pools
+  const fetchRaces = useCallback(async () => {
+    try {
+      const res = await fetch('/api/races');
+      const data = await res.json();
+      if (data.races) {
+        setRaces(data.races);
+        if (!selectedRaceId && data.races.length > 0) {
+          setSelectedRaceId(data.races[0].id);
+        }
+      }
+    } catch (err) {
+      console.error('Failed to fetch races:', err);
+    }
+  }, [selectedRaceId]);
+
+  // Fetch user bets
+  const fetchMyBets = useCallback(async () => {
+    const token = localStorage.getItem('vkeiba_token');
+    if (!token) return;
+    try {
+      const res = await fetch('/api/bets', {
+        headers: { 'x-user-token': token },
+      });
+      const data = await res.json();
+      if (data.bets) {
+        setMyBets(data.bets);
+      }
+    } catch (err) {
+      console.error('Failed to fetch bets:', err);
+    }
+  }, []);
+
+  useEffect(() => {
+    initSession();
+    fetchRaces();
+    fetchMyBets();
+
+    // Poll for live pool updates and race state changes
+    const interval = setInterval(() => {
+      fetchRaces();
+      fetchMyBets();
+    }, 4000);
+
+    return () => clearInterval(interval);
+  }, [initSession, fetchRaces, fetchMyBets]);
+
+  async function handleManualRefresh() {
+    setRefreshing(true);
+    await Promise.all([initSession(), fetchRaces(), fetchMyBets()]);
+    setRefreshing(false);
+  }
+
+  const activeRace = races.find(r => r.id === selectedRaceId) || races[0] || null;
+
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
+    <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col font-sans selection:bg-emerald-500 selection:text-black">
+      <Navbar
+        user={user}
+        clubs={clubs}
+        onOpenSync={() => setIsSyncOpen(true)}
+        onOpenProfile={() => setIsProfileOpen(true)}
+      />
+
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
+        {/* Top Race Switcher Banner */}
+        <div className="flex flex-wrap items-center justify-between gap-4 mb-6 bg-zinc-900/60 p-3 rounded-2xl border border-zinc-800">
+          <div className="flex items-center space-x-2 overflow-x-auto py-1">
+            <span className="text-xs font-bold text-zinc-400 uppercase tracking-wider pl-2 pr-1">Card:</span>
+            {races.map(r => {
+              const isSelected = r.id === activeRace?.id;
+              return (
+                <button
+                  key={r.id}
+                  onClick={() => {
+                    setSelectedRaceId(r.id);
+                    setSelectedHorse(null);
+                  }}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all flex items-center space-x-1.5 ${
+                    isSelected
+                      ? 'bg-emerald-600 text-white shadow-md shadow-emerald-950'
+                      : 'bg-zinc-800/80 text-zinc-300 hover:bg-zinc-700 hover:text-white'
+                  }`}
+                >
+                  <span>{getRaceCode(r)}</span>
+                  <span
+                    className={`w-2 h-2 rounded-full ${
+                      r.status === 'OPEN'
+                        ? 'bg-emerald-400'
+                        : r.status === 'LOCKED'
+                        ? 'bg-amber-400'
+                        : 'bg-zinc-500'
+                    }`}
+                  />
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center space-x-3">
+            <button
+              onClick={handleManualRefresh}
+              className="p-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-400 hover:text-white transition-colors text-xs flex items-center space-x-1.5"
+              title="Refresh odds & pools"
             >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+              <span className="hidden sm:inline">Refresh Pools</span>
+            </button>
+            <Link
+              href="/leaderboard"
+              className="px-3 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/20 text-amber-300 hover:bg-amber-500/20 text-xs font-semibold flex items-center space-x-1.5 transition-colors"
             >
-              Learning
-            </a>{" "}
-            center.
-          </p>
+              <Trophy className="w-3.5 h-3.5" />
+              <span>Leaderboard</span>
+            </Link>
+          </div>
         </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
+
+        {activeRace && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            {/* Left Column: Live Video + Paddock Cards */}
+            <div className="lg:col-span-8 space-y-6">
+              {/* Live Video Embed */}
+              <LiveStreamEmbed
+                streamType={activeRace.stream_type}
+                streamUrl={activeRace.stream_url}
+              />
+
+              {/* Race Title & Live Parimutuel Pool Summary */}
+              <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-5 shadow-xl">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 pb-4 mb-4">
+                  <div>
+                    <div className="flex items-center space-x-2">
+                      <span className="px-2 py-0.5 rounded-md bg-zinc-800 text-amber-400 font-mono font-bold text-xs">
+                        {getRaceCode(activeRace)}
+                      </span>
+                      <h1 className="text-xl font-black text-white tracking-tight">{activeRace.name}</h1>
+                    </div>
+                    <p className="text-xs text-zinc-400 mt-1">{activeRace.track_name}</p>
+                  </div>
+
+                  {/* Status Badge */}
+                  <div>
+                    {activeRace.status === 'OPEN' && (
+                      <div className="flex items-center space-x-1.5 px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs font-bold animate-pulse">
+                        <Flame className="w-4 h-4 text-emerald-400" />
+                        <span>WAGERING OPEN</span>
+                      </div>
+                    )}
+                    {activeRace.status === 'LOCKED' && (
+                      <div className="flex items-center space-x-1.5 px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-400 text-xs font-bold">
+                        <Lock className="w-4 h-4 text-amber-400" />
+                        <span>POST TIME — LOCKED</span>
+                      </div>
+                    )}
+                    {activeRace.status === 'SETTLED' && (
+                      <div className="flex items-center space-x-1.5 px-3 py-1 rounded-full bg-purple-500/10 border border-purple-500/30 text-purple-400 text-xs font-bold">
+                        <CheckCircle2 className="w-4 h-4 text-purple-400" />
+                        <span>OFFICIAL RESULTS</span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Pool Display Badges */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+                  <div className="p-2 bg-zinc-950/80 rounded-xl border border-zinc-800/80">
+                    <span className="text-[9px] text-zinc-400 uppercase font-mono block">Win (単勝)</span>
+                    <span className="text-xs font-bold text-emerald-400 font-mono">
+                      {(activeRace.pools?.win || 0).toLocaleString()} PTS
+                    </span>
+                  </div>
+                  <div className="p-2 bg-zinc-950/80 rounded-xl border border-zinc-800/80">
+                    <span className="text-[9px] text-zinc-400 uppercase font-mono block">Place (複勝)</span>
+                    <span className="text-xs font-bold text-teal-400 font-mono">
+                      {(activeRace.pools?.place || 0).toLocaleString()} PTS
+                    </span>
+                  </div>
+                  <div className="p-2 bg-zinc-950/80 rounded-xl border border-zinc-800/80">
+                    <span className="text-[9px] text-zinc-400 uppercase font-mono block">Quinella (馬連)</span>
+                    <span className="text-xs font-bold text-cyan-400 font-mono">
+                      {(activeRace.pools?.quinella || 0).toLocaleString()} PTS
+                    </span>
+                  </div>
+                  <div className="p-2 bg-zinc-950/80 rounded-xl border border-zinc-800/80">
+                    <span className="text-[9px] text-zinc-400 uppercase font-mono block">Wide (ワイド)</span>
+                    <span className="text-xs font-bold text-indigo-400 font-mono">
+                      {(activeRace.pools?.wide || 0).toLocaleString()} PTS
+                    </span>
+                  </div>
+                  <div className="p-2 bg-zinc-950/80 rounded-xl border border-zinc-800/80">
+                    <span className="text-[9px] text-zinc-400 uppercase font-mono block">Exacta (馬単)</span>
+                    <span className="text-xs font-bold text-blue-400 font-mono">
+                      {(activeRace.pools?.exacta || 0).toLocaleString()} PTS
+                    </span>
+                  </div>
+                  <div className="p-2 bg-zinc-950/80 rounded-xl border border-zinc-800/80">
+                    <span className="text-[9px] text-zinc-400 uppercase font-mono block">Trio (3連複)</span>
+                    <span className="text-xs font-bold text-violet-400 font-mono">
+                      {(activeRace.pools?.trio || 0).toLocaleString()} PTS
+                    </span>
+                  </div>
+                  <div className="p-2 bg-zinc-950/80 rounded-xl border border-zinc-800/80">
+                    <span className="text-[9px] text-zinc-400 uppercase font-mono block">Trifecta (3連単)</span>
+                    <span className="text-xs font-bold text-amber-400 font-mono">
+                      {(activeRace.pools?.trifecta || 0).toLocaleString()} PTS
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Horse Paddock List */}
+              <div className="bg-zinc-900 border border-zinc-800 rounded-2xl overflow-hidden shadow-xl">
+                <div className="px-5 py-3.5 border-b border-zinc-800 bg-zinc-950/50 flex items-center justify-between">
+                  <span className="font-bold text-sm text-zinc-200">The Runners & Morning Odds</span>
+                  <span className="text-xs text-zinc-400 font-mono">Click runner to pick on slip</span>
+                </div>
+
+                <div className="divide-y divide-zinc-800/60">
+                  {activeRace.horses?.map(horse => {
+                    const isSelected = selectedHorse?.id === horse.id;
+                    return (
+                      <div
+                        key={horse.id}
+                        onClick={() => {
+                          setSelectedHorse(horse);
+                          setRightColTab('slip');
+                        }}
+                        className={`p-4 flex items-center justify-between hover:bg-zinc-800/40 cursor-pointer transition-colors ${
+                          isSelected ? 'bg-zinc-800/80 border-l-4 border-emerald-500' : ''
+                        }`}
+                      >
+                        <div className="flex items-center space-x-3.5">
+                          {/* Post position badge with silk color */}
+                          <div
+                            style={{ backgroundColor: horse.silk_color }}
+                            className="w-8 h-8 rounded-lg flex items-center justify-center font-black text-white shadow-md text-sm shrink-0 border border-white/20"
+                          >
+                            {horse.post_position}
+                          </div>
+
+                          <div>
+                            <div className="font-bold text-sm text-white flex items-center space-x-2">
+                              <span>{horse.name}</span>
+                              {isSelected && (
+                                <span className="text-[10px] bg-emerald-500/20 text-emerald-400 px-1.5 py-0.5 rounded font-bold uppercase">
+                                  Selected
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-xs text-zinc-400 flex items-center space-x-2">
+                              <span>Jockey: {horse.jockey}</span>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Morning line odds */}
+                        <div className="text-right">
+                          <span className="text-[10px] text-zinc-400 block font-mono">M/L Odds</span>
+                          <span className="font-mono font-bold text-amber-300 text-sm">
+                            {horse.morning_line_odds.toFixed(1)}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            {/* Right Column: Betting Slip & Paddock Live Chat */}
+            <div className="lg:col-span-4">
+              <div className="sticky top-20 space-y-3">
+                {/* Switcher Tab */}
+                <div className="grid grid-cols-2 p-1 bg-zinc-900 border border-zinc-800 rounded-xl text-xs font-bold shadow-lg">
+                  <button
+                    onClick={() => setRightColTab('slip')}
+                    className={`py-2 rounded-lg transition-all flex items-center justify-center space-x-1.5 cursor-pointer ${
+                      rightColTab === 'slip'
+                        ? 'bg-emerald-600 text-white shadow-md'
+                        : 'text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    <span>🎟️ Betting Slip</span>
+                  </button>
+                  <button
+                    onClick={() => setRightColTab('chat')}
+                    className={`py-2 rounded-lg transition-all flex items-center justify-center space-x-1.5 cursor-pointer ${
+                      rightColTab === 'chat'
+                        ? 'bg-emerald-600 text-white shadow-md'
+                        : 'text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    <span>💬 Paddock Chat</span>
+                  </button>
+                </div>
+
+                {rightColTab === 'slip' ? (
+                  <BettingSlip
+                    race={activeRace}
+                    user={user}
+                    myBets={myBets.filter(b => b.race_id === activeRace.id)}
+                    selectedHorse={selectedHorse}
+                    onSelectHorse={setSelectedHorse}
+                    onBetPlaced={newBalance => {
+                      setUser(prev => (prev ? { ...prev, balance: newBalance } : null));
+                      fetchRaces();
+                      fetchMyBets();
+                    }}
+                  />
+                ) : (
+                  <PaddockChat user={user} />
+                )}
+              </div>
+            </div>
+          </div>
+        )}
       </main>
+
+      {/* Device Sync Modal */}
+      <DeviceSyncModal
+        isOpen={isSyncOpen}
+        onClose={() => setIsSyncOpen(false)}
+        user={user}
+        onUserSynced={(newUser, newToken) => {
+          setUser(newUser);
+          fetchMyBets();
+        }}
+      />
+
+      {/* Profile & Club Selector Modal */}
+      <ProfileModal
+        isOpen={isProfileOpen}
+        onClose={() => setIsProfileOpen(false)}
+        user={user}
+        clubs={clubs}
+        onProfileUpdated={updated => setUser(updated)}
+      />
     </div>
   );
 }
