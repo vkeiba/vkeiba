@@ -265,7 +265,7 @@ export default function AdminPage() {
   }
 
   useEffect(() => {
-    const saved = sessionStorage.getItem('vkeiba_admin_key');
+    const saved = sessionStorage.getItem('vkeiba_admin_key') || localStorage.getItem('vkeiba_admin_key');
     if (saved) {
       setAdminKey(saved);
       setIsAuthenticated(true);
@@ -308,6 +308,7 @@ export default function AdminPage() {
     e.preventDefault();
     if (adminKey.trim()) {
       sessionStorage.setItem('vkeiba_admin_key', adminKey.trim());
+      localStorage.setItem('vkeiba_admin_key', adminKey.trim());
       setIsAuthenticated(true);
     }
   }
@@ -661,6 +662,7 @@ export default function AdminPage() {
           <button
             onClick={() => {
               sessionStorage.removeItem('vkeiba_admin_key');
+              localStorage.removeItem('vkeiba_admin_key');
               setIsAuthenticated(false);
             }}
             className="text-xs text-zinc-500 hover:text-zinc-300"
@@ -882,10 +884,11 @@ export default function AdminPage() {
                     {race.status === 'OPEN' && (
                       <button
                         onClick={() => handleUpdateStatus(race.id, 'LOCKED')}
-                        className="flex-1 md:flex-none px-4 py-2 bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 font-bold rounded-xl text-xs flex items-center justify-center space-x-1.5 transition-colors cursor-pointer"
+                        className="flex-1 md:flex-none px-4 py-2 bg-gradient-to-r from-amber-500/25 to-red-500/25 hover:from-amber-500/35 hover:to-red-500/35 border border-amber-500/50 hover:border-red-500/60 text-amber-200 hover:text-red-100 font-bold rounded-xl text-xs flex items-center justify-center space-x-1.5 transition-all shadow-md shadow-amber-950 cursor-pointer"
+                        title="Override scheduled post time and close betting instantly"
                       >
-                        <Lock className="w-3.5 h-3.5" />
-                        <span>Lock Gates</span>
+                        <Lock className="w-3.5 h-3.5 text-amber-400" />
+                        <span>Close Instantly (Override Time)</span>
                       </button>
                     )}
 

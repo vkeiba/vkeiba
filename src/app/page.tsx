@@ -8,7 +8,7 @@ import PaddockChat from '@/components/PaddockChat';
 import DeviceSyncModal from '@/components/DeviceSyncModal';
 import ProfileModal from '@/components/ProfileModal';
 import { User, Club, Race, Horse, Bet, getRaceCode } from '@/lib/types';
-import { Lock, CheckCircle2, Flame, RefreshCw, Trophy, Clock } from 'lucide-react';
+import { Lock, Unlock, CheckCircle2, Flame, RefreshCw, Trophy, Clock } from 'lucide-react';
 import Link from 'next/link';
 
 function getRaceCountdown(race: Race | null, nowMs: number) {
@@ -38,6 +38,39 @@ export default function HomePage() {
   const [isProfileOpen, setIsProfileOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [rightColTab, setRightColTab] = useState<'slip' | 'chat'>('slip');
+
+  // Admin instant controls
+  const [adminKey, setAdminKey] = useState<string | null>(null);
+  const [adminActionLoading, setAdminActionLoading] = useState(false);
+
+  useEffect(() => {
+    const key = typeof window !== 'undefined'
+      ? (sessionStorage.getItem('vkeiba_admin_key') || localStorage.getItem('vkeiba_admin_key'))
+      : null;
+    if (key) setAdminKey(key);
+  }, []);
+
+  async function handleAdminStatusChange(raceId: string, status: 'OPEN' | 'LOCKED') {
+    if (!adminKey) return;
+    setAdminActionLoading(true);
+    try {
+      const res = await fetch(`/api/admin/races/${raceId}/status`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-admin-key': adminKey,
+        },
+        body: JSON.stringify({ status, close_now: status === 'LOCKED' }),
+      });
+      if (res.ok) {
+        await fetchRaces();
+      }
+    } catch (err) {
+      console.error('Failed to change status:', err);
+    } finally {
+      setAdminActionLoading(false);
+    }
+  }
 
   // Clock ticker for live countdowns
   const [now, setNow] = useState(Date.now());
@@ -235,8 +268,8 @@ export default function HomePage() {
                     </div>
                   </div>
 
-                  {/* Status Badge */}
-                  <div>
+                  {/* Status Badge & Admin Overrides */}
+                  <div className="flex flex-wrap items-center gap-2">
                     {(() => {
                       const countdown = getRaceCountdown(activeRace, now);
                       const isPostTimeReached = countdown?.passed;
@@ -271,6 +304,31 @@ export default function HomePage() {
                         </div>
                       );
                     })()}
+
+                    {/* Admin Instant Override Buttons */}
+                    {adminKey && activeRace.status === 'OPEN' && (
+                      <button
+                        onClick={() => handleAdminStatusChange(activeRace.id, 'LOCKED')}
+                        disabled={adminActionLoading}
+                        className="px-3 py-1.5 bg-gradient-to-r from-amber-500/25 to-red-600/30 hover:from-amber-500/40 hover:to-red-600/50 border border-amber-500/40 text-amber-200 hover:text-white text-xs font-bold rounded-full flex items-center space-x-1.5 transition-all shadow-md cursor-pointer disabled:opacity-50"
+                        title="Admin Override: Instantly lock gates and close all wagering right now"
+                      >
+                        <Lock className="w-3.5 h-3.5 text-amber-400" />
+                        <span>⚡ Close Instantly (Admin)</span>
+                      </button>
+                    )}
+
+                    {adminKey && activeRace.status === 'LOCKED' && (
+                      <button
+                        onClick={() => handleAdminStatusChange(activeRace.id, 'OPEN')}
+                        disabled={adminActionLoading}
+                        className="px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-300 hover:text-white text-xs font-bold rounded-full flex items-center space-x-1.5 transition-all cursor-pointer disabled:opacity-50"
+                        title="Admin Override: Re-open gates for wagering"
+                      >
+                        <Unlock className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>Re-Open Gates</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
