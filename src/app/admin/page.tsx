@@ -80,6 +80,8 @@ export default function AdminPage() {
   const [adminKey, setAdminKey] = useState('');
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [adminTab, setAdminTab] = useState<'races' | 'clubs'>('races');
+  const [loginError, setLoginError] = useState<string | null>(null);
+  const [loggingIn, setLoggingIn] = useState(false);
 
   // Race data
   const [races, setRaces] = useState<Race[]>([]);
@@ -268,7 +270,19 @@ export default function AdminPage() {
     const saved = sessionStorage.getItem('vkeiba_admin_key') || localStorage.getItem('vkeiba_admin_key');
     if (saved) {
       setAdminKey(saved);
-      setIsAuthenticated(true);
+      fetch('/api/admin/verify', { headers: { 'x-admin-key': saved } })
+        .then(res => {
+          if (res.ok) {
+            setIsAuthenticated(true);
+          } else {
+            sessionStorage.removeItem('vkeiba_admin_key');
+            localStorage.removeItem('vkeiba_admin_key');
+            setIsAuthenticated(false);
+          }
+        })
+        .catch(() => {
+          setIsAuthenticated(false);
+        });
     }
   }, []);
 
@@ -304,12 +318,27 @@ export default function AdminPage() {
     }
   }, [isAuthenticated]);
 
-  function handleLogin(e: React.FormEvent) {
+  async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
-    if (adminKey.trim()) {
-      sessionStorage.setItem('vkeiba_admin_key', adminKey.trim());
-      localStorage.setItem('vkeiba_admin_key', adminKey.trim());
+    const key = adminKey.trim();
+    if (!key) return;
+    setLoginError(null);
+    setLoggingIn(true);
+    try {
+      const res = await fetch('/api/admin/verify', {
+        headers: { 'x-admin-key': key },
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Invalid Admin Secret key. Default: vkeiba2026');
+      }
+      sessionStorage.setItem('vkeiba_admin_key', key);
+      localStorage.setItem('vkeiba_admin_key', key);
       setIsAuthenticated(true);
+    } catch (err: unknown) {
+      setLoginError(err instanceof Error ? err.message : 'Invalid Admin Secret key (Default: vkeiba2026)');
+    } finally {
+      setLoggingIn(false);
     }
   }
 
@@ -624,18 +653,31 @@ export default function AdminPage() {
           <p className="text-xs text-zinc-400">
             Enter your admin secret key to manage paddocks, lock races, and calculate parimutuel payouts. (Default: <code className="text-emerald-400">vkeiba2026</code>)
           </p>
+          {loginError && (
+            <div className="p-3 bg-red-950/80 border border-red-500/50 rounded-xl text-xs text-red-300 flex items-center justify-between">
+              <span>{loginError}</span>
+              <button
+                type="button"
+                onClick={() => { setAdminKey('vkeiba2026'); setLoginError(null); }}
+                className="px-2 py-1 bg-red-900/80 hover:bg-red-800 text-white rounded text-[11px] font-bold cursor-pointer"
+              >
+                Use Default
+              </button>
+            </div>
+          )}
           <input
             type="password"
             value={adminKey}
-            onChange={e => setAdminKey(e.target.value)}
-            placeholder="Admin Secret Key"
-            className="w-full px-4 py-2.5 bg-zinc-950 border border-zinc-700 rounded-xl text-white text-sm focus:outline-none focus:border-amber-400"
+            onChange={e => { setAdminKey(e.target.value); setLoginError(null); }}
+            placeholder="Admin Secret Key (e.g. vkeiba2026)"
+            className="w-full px-4 py-2.5 bg-zinc-950 border border-zinc-700 rounded-xl text-white text-sm focus:outline-none focus:border-amber-400 font-mono"
           />
           <button
             type="submit"
-            className="w-full py-2.5 bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold rounded-xl text-sm transition-colors"
+            disabled={loggingIn || !adminKey.trim()}
+            className="w-full py-2.5 bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold rounded-xl text-sm transition-colors cursor-pointer disabled:opacity-50"
           >
-            Unlock Dashboard
+            {loggingIn ? 'Verifying Key...' : 'Unlock Dashboard'}
           </button>
         </form>
       </div>
@@ -674,8 +716,22 @@ export default function AdminPage() {
 
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
         {error && (
-          <div className="p-4 bg-red-950/80 border border-red-500/50 rounded-xl text-xs text-red-300">
-            {error}
+          <div className="p-4 bg-red-950/80 border border-red-500/50 rounded-xl text-xs text-red-300 flex flex-wrap items-center justify-between gap-2">
+            <span>{error}</span>
+            {error.includes('Unauthorized') && (
+              <button
+                onClick={() => {
+                  sessionStorage.removeItem('vkeiba_admin_key');
+                  localStorage.removeItem('vkeiba_admin_key');
+                  setAdminKey('');
+                  setIsAuthenticated(false);
+                  setError(null);
+                }}
+                className="px-3 py-1 bg-red-800 hover:bg-red-700 text-white font-bold rounded-lg text-xs cursor-pointer"
+              >
+                Re-enter Admin Secret
+              </button>
+            )}
           </div>
         )}
 
