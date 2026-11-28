@@ -124,7 +124,7 @@ export default function LeaderboardPage() {
                         </td>
                         <td className="py-3.5 px-4 text-zinc-300">
                           <span className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-full bg-zinc-800 text-[11px]">
-                            <span>{u.club_badge}</span>
+                            {u.club_badge ? <span>{u.club_badge}</span> : <span style={{ backgroundColor: u.club_color || '#a1a1aa' }} className="w-2 h-2 rounded-full inline-block" />}
                             <span>{u.club_name}</span>
                           </span>
                         </td>
@@ -177,7 +177,14 @@ export default function LeaderboardPage() {
                           {rankMedal}
                         </td>
                         <td className="py-3.5 px-4 font-bold text-white flex items-center space-x-2.5">
-                          <span className="text-xl">{c.badge}</span>
+                          {c.badge ? (
+                            <span className="text-xl">{c.badge}</span>
+                          ) : (
+                            <span
+                              style={{ backgroundColor: c.color }}
+                              className="w-3.5 h-3.5 rounded-full inline-block shrink-0"
+                            />
+                          )}
                           <span className="text-sm">{c.name}</span>
                         </td>
                         <td className="py-3.5 px-4 text-center text-zinc-400 font-mono">

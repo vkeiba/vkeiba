@@ -557,7 +557,7 @@ export default function AdminPage() {
 
   async function handleSaveClub(e: React.FormEvent) {
     e.preventDefault();
-    if (!clubName.trim() || !clubBadge.trim()) return;
+    if (!clubName.trim()) return;
     setError(null);
 
     try {
@@ -571,7 +571,7 @@ export default function AdminPage() {
           },
           body: JSON.stringify({
             name: clubName.trim(),
-            badge: clubBadge.trim(),
+            badge: (clubBadge || '').trim(),
             color: clubColor,
             description: clubDesc.trim(),
           }),
@@ -588,7 +588,7 @@ export default function AdminPage() {
           },
           body: JSON.stringify({
             name: clubName.trim(),
-            badge: clubBadge.trim(),
+            badge: (clubBadge || '').trim(),
             color: clubColor,
             description: clubDesc.trim(),
           }),
@@ -1020,9 +1020,18 @@ export default function AdminPage() {
                   <div className="space-y-2">
                     <div className="flex items-center justify-between">
                       <div className="flex items-center space-x-3">
-                        <span className="text-2xl p-2 bg-zinc-950 rounded-xl border border-zinc-800">
-                          {club.badge}
-                        </span>
+                        {club.badge ? (
+                          <span className="text-2xl p-2 bg-zinc-950 rounded-xl border border-zinc-800">
+                            {club.badge}
+                          </span>
+                        ) : (
+                          <span
+                            style={{ backgroundColor: `${club.color}25`, borderColor: `${club.color}50`, color: club.color }}
+                            className="w-11 h-11 rounded-xl border flex items-center justify-center font-bold font-mono text-sm uppercase shrink-0"
+                          >
+                            {club.name.slice(0, 2)}
+                          </span>
+                        )}
                         <div>
                           <h3 className="font-bold text-white text-base">{club.name}</h3>
                           <div className="flex items-center space-x-2 mt-0.5">
@@ -1031,6 +1040,9 @@ export default function AdminPage() {
                               className="w-2.5 h-2.5 rounded-full inline-block"
                             />
                             <span className="text-[10px] text-zinc-400 font-mono uppercase">{club.color}</span>
+                            {!club.badge && (
+                              <span className="text-[10px] text-zinc-500 font-mono italic">(No emoji)</span>
+                            )}
                           </div>
                         </div>
                       </div>
@@ -1098,23 +1110,40 @@ export default function AdminPage() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-zinc-400 mb-1">Club Badge Emoji</label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-semibold text-zinc-400">Club Badge Emoji</label>
+                    <span className="text-[10px] text-zinc-500 font-mono">Optional</span>
+                  </div>
                   <div className="flex items-center space-x-2">
                     <input
                       type="text"
                       maxLength={4}
                       value={clubBadge}
                       onChange={e => setClubBadge(e.target.value)}
-                      className="w-16 text-center text-lg py-1.5 bg-zinc-950 border border-zinc-700 rounded-lg text-white"
-                      required
+                      placeholder="None"
+                      className="w-16 text-center text-lg py-1.5 bg-zinc-950 border border-zinc-700 rounded-lg text-white font-mono placeholder:text-zinc-600 placeholder:text-xs"
                     />
-                    <div className="flex flex-wrap gap-1">
+                    <div className="flex flex-wrap gap-1 items-center">
+                      <button
+                        type="button"
+                        onClick={() => setClubBadge('')}
+                        className={`px-2 py-1 rounded text-xs transition-colors flex items-center space-x-1 cursor-pointer ${
+                          !clubBadge
+                            ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold'
+                            : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-400'
+                        }`}
+                        title="No emoji for this club"
+                      >
+                        <span>🚫 No Emoji</span>
+                      </button>
                       {PRESET_BADGES.map(b => (
                         <button
                           key={b}
                           type="button"
                           onClick={() => setClubBadge(b)}
-                          className="p-1 hover:bg-zinc-800 rounded text-sm transition-colors"
+                          className={`p-1 rounded text-sm transition-colors cursor-pointer ${
+                            clubBadge === b ? 'bg-amber-500/20 border border-amber-500/40' : 'hover:bg-zinc-800'
+                          }`}
                         >
                           {b}
                         </button>

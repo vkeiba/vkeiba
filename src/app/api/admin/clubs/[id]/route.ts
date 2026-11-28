@@ -16,8 +16,8 @@ export async function PUT(
     const { id } = await params;
     const { name, badge, color, description } = await request.json();
 
-    if (!name || !badge) {
-      return NextResponse.json({ error: 'Name and badge required' }, { status: 400 });
+    if (!name || !name.trim()) {
+      return NextResponse.json({ error: 'Name is required' }, { status: 400 });
     }
 
     const db = getDb();
@@ -33,7 +33,7 @@ export async function PUT(
           color = ?,
           description = ?
       WHERE id = ?
-    `).run(name.trim(), badge.trim(), color || '#3b82f6', description || '', id);
+    `).run(name.trim(), (badge || '').trim(), color || '#3b82f6', description || '', id);
 
     const updated = db.prepare('SELECT * FROM clubs WHERE id = ?').get(id);
     return NextResponse.json({ message: 'Club updated successfully', club: updated });

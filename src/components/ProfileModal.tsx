@@ -106,7 +106,14 @@ export default function ProfileModal({
                     }`}
                   >
                     <div className="flex items-center space-x-2.5">
-                      <span className="text-lg">{c.badge}</span>
+                      {c.badge ? (
+                        <span className="text-lg">{c.badge}</span>
+                      ) : (
+                        <span
+                          style={{ backgroundColor: c.color }}
+                          className="w-3.5 h-3.5 rounded-full inline-block shrink-0"
+                        />
+                      )}
                       <div>
                         <div className="font-bold text-zinc-200">{c.name}</div>
                         {c.description && <div className="text-[11px] text-zinc-400">{c.description}</div>}

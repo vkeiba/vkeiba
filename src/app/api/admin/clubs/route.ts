@@ -35,8 +35,8 @@ export async function POST(request: Request) {
     }
 
     const { name, badge, color, description } = await request.json();
-    if (!name || !badge) {
-      return NextResponse.json({ error: 'Club name and badge are required' }, { status: 400 });
+    if (!name || !name.trim()) {
+      return NextResponse.json({ error: 'Club name is required' }, { status: 400 });
     }
 
     const db = getDb();
@@ -48,7 +48,7 @@ export async function POST(request: Request) {
     `).run(
       clubId,
       name.trim(),
-      badge.trim(),
+      (badge || '').trim(),
       color || '#3b82f6',
       description ? description.trim() : ''
     );

@@ -125,7 +125,14 @@ export default function PaddockChat({ user }: PaddockChatProps) {
             >
               {/* Sender Tag */}
               <div className="flex items-center space-x-1.5 text-[10px] text-zinc-400">
-                <span className="text-xs">{msg.club_badge || '🐎'}</span>
+                {msg.club_badge ? (
+                  <span className="text-xs">{msg.club_badge}</span>
+                ) : msg.club_color ? (
+                  <span
+                    style={{ backgroundColor: msg.club_color }}
+                    className="w-2 h-2 rounded-full inline-block shrink-0"
+                  />
+                ) : null}
                 <span
                   style={{ color: msg.club_color || '#a1a1aa' }}
                   className="font-bold"

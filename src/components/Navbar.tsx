@@ -68,7 +68,16 @@ export default function Navbar({ user, clubs, onOpenSync, onOpenProfile }: Navba
             className="flex items-center space-x-2 bg-zinc-900 hover:bg-zinc-800 border border-zinc-700/80 px-2.5 py-1.5 rounded-lg text-xs transition-colors"
             title="Edit Profile & Club"
           >
-            <span className="text-sm">{currentClub?.badge || '🐎'}</span>
+            {currentClub?.badge ? (
+              <span className="text-sm">{currentClub.badge}</span>
+            ) : currentClub ? (
+              <span
+                style={{ backgroundColor: currentClub.color }}
+                className="w-2.5 h-2.5 rounded-full inline-block"
+              />
+            ) : (
+              <span className="text-sm">🐎</span>
+            )}
             <span className="font-medium text-zinc-300 max-w-[100px] truncate hidden sm:inline">
               {user?.display_name || 'Anonymous'}
             </span>
