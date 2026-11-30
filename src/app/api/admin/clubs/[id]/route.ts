@@ -1,41 +1,70 @@
 import { NextResponse } from 'next/server';
-import { getDb } from '@/lib/db';
-
-const ADMIN_SECRET = process.env.ADMIN_KEY || 'vkeiba2026';
+import { executeSql, getDb, queryOne, runInTransaction } from '@/lib/db';
+import {
+  isValidHexColor,
+  parseJsonBody,
+  requireAdmin,
+  sanitizeOptionalText,
+  sanitizeText,
+} from '@/lib/security';
 
 export async function PUT(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const adminKey = request.headers.get('x-admin-key');
-    if (adminKey !== ADMIN_SECRET) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
+    const authError = requireAdmin(request);
+    if (authError) return authError;
 
     const { id } = await params;
-    const { name, badge, color, description } = await request.json();
+    const parsed = await parseJsonBody<{
+      name?: unknown;
+      badge?: unknown;
+      color?: unknown;
+      description?: unknown;
+    }>(request);
+    if (!parsed.ok) return parsed.response;
 
-    if (!name || !name.trim()) {
-      return NextResponse.json({ error: 'Name is required' }, { status: 400 });
+    const cleanName = sanitizeText(parsed.data.name, 60);
+    if (!cleanName) {
+      return NextResponse.json({ error: 'Club name is required (1-60 characters)' }, { status: 400 });
     }
 
-    const db = getDb();
-    const existing = db.prepare('SELECT id FROM clubs WHERE id = ?').get(id);
+    const cleanBadge = sanitizeOptionalText(parsed.data.badge, 16);
+    if (cleanBadge === null) {
+      return NextResponse.json({ error: 'Badge must be a string up to 16 characters' }, { status: 400 });
+    }
+
+    const rawColor = parsed.data.color === undefined || parsed.data.color === '' ? '#3b82f6' : parsed.data.color;
+    if (!isValidHexColor(rawColor)) {
+      return NextResponse.json({ error: 'Color must be a 6-digit hex code (e.g. #3b82f6)' }, { status: 400 });
+    }
+
+    const cleanDesc = sanitizeOptionalText(parsed.data.description, 200);
+    if (cleanDesc === null) {
+      return NextResponse.json({ error: 'Description must be a string up to 200 characters' }, { status: 400 });
+    }
+
+    const db = await getDb();
+    const existing = await queryOne(db, 'SELECT id FROM clubs WHERE id = ?', [id]);
     if (!existing) {
       return NextResponse.json({ error: 'Club not found' }, { status: 404 });
     }
 
-    db.prepare(`
-      UPDATE clubs
-      SET name = ?,
-          badge = ?,
-          color = ?,
-          description = ?
-      WHERE id = ?
-    `).run(name.trim(), (badge || '').trim(), color || '#3b82f6', description || '', id);
+    await executeSql(
+      db,
+      `
+        UPDATE clubs
+        SET name = ?,
+            badge = ?,
+            color = ?,
+            description = ?
+        WHERE id = ?
+      `,
+      [cleanName, cleanBadge, rawColor.trim(), cleanDesc, id]
+    );
 
-    const updated = db.prepare('SELECT * FROM clubs WHERE id = ?').get(id);
+    const updated = await queryOne(db, 'SELECT * FROM clubs WHERE id = ?', [id]);
     return NextResponse.json({ message: 'Club updated successfully', club: updated });
   } catch (error) {
     console.error('Update club error:', error);
@@ -48,40 +77,41 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const adminKey = request.headers.get('x-admin-key');
-    if (adminKey !== ADMIN_SECRET) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
+    const authError = requireAdmin(request);
+    if (authError) return authError;
 
     const { id } = await params;
-    const db = getDb();
+    const db = await getDb();
 
-    // Check club count (must keep at least 1 club)
-    const count = (db.prepare('SELECT COUNT(*) as count FROM clubs').get() as { count: number }).count;
-    if (count <= 1) {
-      return NextResponse.json({ error: 'Cannot delete the only remaining club' }, { status: 400 });
-    }
+    const txResult = await runInTransaction(db, async tx => {
+      const existing = await queryOne(tx, 'SELECT id FROM clubs WHERE id = ?', [id]);
+      if (!existing) {
+        return NextResponse.json({ error: 'Club not found' }, { status: 404 });
+      }
 
-    // Find a fallback club to reassign members
-    const fallbackClub = db.prepare('SELECT id FROM clubs WHERE id != ? LIMIT 1').get(id) as { id: string } | undefined;
-    if (!fallbackClub) {
-      return NextResponse.json({ error: 'No fallback club found' }, { status: 400 });
-    }
+      const countRow = await queryOne<{ count: number }>(tx, 'SELECT COUNT(*) as count FROM clubs');
+      if (!countRow || Number(countRow.count) <= 1) {
+        return NextResponse.json({ error: 'Cannot delete the only remaining club' }, { status: 400 });
+      }
 
-    db.exec('BEGIN TRANSACTION;');
-    try {
-      // Reassign users to fallback club
-      db.prepare('UPDATE users SET club_id = ? WHERE club_id = ?').run(fallbackClub.id, id);
+      const fallbackClub = await queryOne<{ id: string }>(
+        tx,
+        'SELECT id FROM clubs WHERE id != ? LIMIT 1',
+        [id]
+      );
+      if (!fallbackClub) {
+        return NextResponse.json({ error: 'No fallback club found' }, { status: 400 });
+      }
 
-      // Delete the club
-      db.prepare('DELETE FROM clubs WHERE id = ?').run(id);
+      await tx.batch([
+        { sql: 'UPDATE users SET club_id = ? WHERE club_id = ?', args: [fallbackClub.id, id] },
+        { sql: 'DELETE FROM clubs WHERE id = ?', args: [id] },
+      ]);
+      return null;
+    });
 
-      db.exec('COMMIT;');
-      return NextResponse.json({ message: 'Club deleted successfully. Members reassigned.' });
-    } catch (txErr) {
-      db.exec('ROLLBACK;');
-      throw txErr;
-    }
+    if (txResult) return txResult;
+    return NextResponse.json({ message: 'Club deleted successfully. Members reassigned.' });
   } catch (error) {
     console.error('Delete club error:', error);
     return NextResponse.json({ error: 'Failed to delete club' }, { status: 500 });

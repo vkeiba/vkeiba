@@ -1,31 +1,42 @@
 import { NextResponse } from 'next/server';
-import { getDb } from '@/lib/db';
-import { BetType } from '@/lib/types';
-import { normalizeSelection } from '@/lib/payouts';
+import { getDb, queryAll, queryOne, runInTransaction } from '@/lib/db';
+import type { BetType } from '@/lib/types';
+import { parseAndValidateSelection } from '@/lib/payouts';
 import crypto from 'node:crypto';
+import {
+  checkRateLimit,
+  getUserTokenFromRequest,
+  parseJsonBody,
+  rateLimitResponse,
+  verifySameOrigin,
+} from '@/lib/security';
 
 export async function GET(request: Request) {
   try {
-    const db = getDb();
-    const token = request.headers.get('x-user-token');
+    const db = await getDb();
+    const { token } = getUserTokenFromRequest(request);
 
     if (!token) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const user = db.prepare('SELECT id FROM users WHERE token = ?').get(token) as { id: string } | undefined;
+    const user = await queryOne<{ id: string }>(db, 'SELECT id FROM users WHERE token = ?', [token]);
     if (!user) {
       return NextResponse.json({ error: 'User not found' }, { status: 404 });
     }
 
-    const bets = db.prepare(`
-      SELECT b.*, r.name as race_name, r.status as race_status
-      FROM bets b
-      JOIN races r ON b.race_id = r.id
-      WHERE b.user_id = ?
-      ORDER BY b.created_at DESC
-      LIMIT 100
-    `).all(user.id);
+    const bets = await queryAll(
+      db,
+      `
+        SELECT b.*, r.name as race_name, r.status as race_status
+        FROM bets b
+        JOIN races r ON b.race_id = r.id
+        WHERE b.user_id = ?
+        ORDER BY b.created_at DESC
+        LIMIT 100
+      `,
+      [user.id]
+    );
 
     return NextResponse.json({ bets });
   } catch (error) {
@@ -44,98 +55,179 @@ const VALID_BET_TYPES: BetType[] = [
   'TRIFECTA',
 ];
 
+const MAX_STAKE = 1_000_000_000;
+
 export async function POST(request: Request) {
   try {
-    const db = getDb();
-    const token = request.headers.get('x-user-token');
+    if (!verifySameOrigin(request)) {
+      return NextResponse.json({ error: 'Forbidden: Cross-site request blocked' }, { status: 403 });
+    }
+
+    const db = await getDb();
+    const { token } = getUserTokenFromRequest(request);
 
     if (!token) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const { race_id, bet_type, selection, stake } = await request.json();
-
-    const numStake = Number(stake);
-    if (!numStake || isNaN(numStake) || numStake <= 0) {
-      return NextResponse.json({ error: 'Stake must be a positive number' }, { status: 400 });
+    const rl = await checkRateLimit('place_bet', token, 30, 60 * 1000);
+    if (!rl.allowed) {
+      return rateLimitResponse('Too many bets submitted too quickly. Slow down.', rl.retryAfterSec);
     }
 
-    if (!VALID_BET_TYPES.includes(bet_type)) {
+    const parsed = await parseJsonBody<{
+      race_id?: unknown;
+      bet_type?: unknown;
+      selection?: unknown;
+      stake?: unknown;
+    }>(request);
+    if (!parsed.ok) return parsed.response;
+
+    const { race_id, bet_type, selection, stake } = parsed.data;
+
+    if (typeof race_id !== 'string' || !race_id.trim()) {
+      return NextResponse.json({ error: 'Valid race_id is required' }, { status: 400 });
+    }
+    const cleanRaceId = race_id.trim();
+
+    if (typeof stake !== 'number' && typeof stake !== 'string') {
+      return NextResponse.json({ error: 'Stake must be a valid number' }, { status: 400 });
+    }
+    const numStake = Number(stake);
+    if (
+      !Number.isFinite(numStake) ||
+      numStake < 1 ||
+      numStake > MAX_STAKE ||
+      Math.round(numStake * 100) / 100 !== numStake
+    ) {
+      return NextResponse.json(
+        { error: 'Stake must be a finite amount of at least 1 PTS (up to 2 decimal places)' },
+        { status: 400 }
+      );
+    }
+
+    if (typeof bet_type !== 'string' || !VALID_BET_TYPES.includes(bet_type as BetType)) {
       return NextResponse.json({ error: 'Invalid bet type' }, { status: 400 });
     }
+    const validBetType = bet_type as BetType;
 
-    if (!selection || typeof selection !== 'string') {
+    if (typeof selection !== 'string' || !selection.trim()) {
       return NextResponse.json({ error: 'Selection is required' }, { status: 400 });
     }
 
-    // Normalize selection (e.g. for Quinella/Wide/Trio, sort post numbers)
-    const normalizedSel = normalizeSelection(bet_type, selection.trim());
+    const txResult = await runInTransaction(db, async tx => {
+      const race = await queryOne<{ status: string; closes_at?: string }>(
+        tx,
+        'SELECT status, closes_at FROM races WHERE id = ?',
+        [cleanRaceId]
+      );
 
-    // Check race status and scheduled post time
-    const race = db.prepare('SELECT status, closes_at FROM races WHERE id = ?').get(race_id) as { status: string; closes_at?: string } | undefined;
-    if (!race) {
-      return NextResponse.json({ error: 'Race not found' }, { status: 404 });
-    }
-    if (race.status !== 'OPEN') {
-      return NextResponse.json({ error: `Wagers locked! This race is currently ${race.status}.` }, { status: 403 });
-    }
-    if (race.closes_at) {
-      const closeMs = new Date(race.closes_at).getTime();
-      if (!isNaN(closeMs) && Date.now() >= closeMs) {
-        try {
-          db.prepare("UPDATE races SET status = 'LOCKED' WHERE id = ?").run(race_id);
-        } catch {}
-        return NextResponse.json({ error: 'Betting is closed for this race: Post time reached (Gates Locked)!' }, { status: 403 });
+      if (!race) {
+        return { response: NextResponse.json({ error: 'Race not found' }, { status: 404 }) };
       }
-    }
 
-    // Atomic transaction for deducting balance and placing bet
-    db.exec('BEGIN TRANSACTION;');
-    try {
-      const user = db.prepare('SELECT id, balance FROM users WHERE token = ?').get(token) as {
-        id: string;
-        balance: number;
-      } | undefined;
+      if (race.status !== 'OPEN') {
+        return {
+          response: NextResponse.json(
+            { error: `Wagers locked! This race is currently ${race.status}.` },
+            { status: 403 }
+          ),
+        };
+      }
+
+      if (race.closes_at) {
+        const closeMs = new Date(race.closes_at).getTime();
+        if (!isNaN(closeMs) && Date.now() >= closeMs) {
+          await tx.execute({
+            sql: "UPDATE races SET status = 'LOCKED' WHERE id = ? AND status = 'OPEN'",
+            args: [cleanRaceId],
+          });
+          return {
+            response: NextResponse.json(
+              { error: 'Betting is closed for this race: Post time reached (Gates Locked)!' },
+              { status: 403 }
+            ),
+          };
+        }
+      }
+
+      const horseRows = await queryAll<{ post_position: number }>(
+        tx,
+        'SELECT post_position FROM horses WHERE race_id = ?',
+        [cleanRaceId]
+      );
+      const validPositions = new Set(horseRows.map(h => Number(h.post_position)));
+      const normalizedSel = parseAndValidateSelection(validBetType, selection, validPositions);
+
+      if (!normalizedSel) {
+        return {
+          response: NextResponse.json(
+            { error: 'Invalid runner selection for this bet type or race' },
+            { status: 400 }
+          ),
+        };
+      }
+
+      const user = await queryOne<{ id: string; balance: number }>(
+        tx,
+        'SELECT id, balance FROM users WHERE token = ?',
+        [token]
+      );
 
       if (!user) {
-        db.exec('ROLLBACK;');
-        return NextResponse.json({ error: 'User not found' }, { status: 404 });
+        return { response: NextResponse.json({ error: 'User not found' }, { status: 404 }) };
       }
 
-      if (user.balance < numStake) {
-        db.exec('ROLLBACK;');
-        return NextResponse.json({
-          error: `Insufficient chips! Your balance is ${user.balance.toFixed(2)}, required: ${numStake.toFixed(2)}`,
-        }, { status: 400 });
+      const balance = Number(user.balance);
+      if (balance < numStake) {
+        return {
+          response: NextResponse.json(
+            {
+              error: `Insufficient chips! Your balance is ${balance.toFixed(2)}, required: ${numStake.toFixed(2)}`,
+            },
+            { status: 400 }
+          ),
+        };
       }
 
-      // Deduct balance
-      db.prepare('UPDATE users SET balance = balance - ? WHERE id = ?').run(numStake, user.id);
-
-      // Create bet
-      const betId = crypto.randomUUID();
-      db.prepare(`
-        INSERT INTO bets (id, user_id, race_id, bet_type, selection, stake, payout, status)
-        VALUES (?, ?, ?, ?, ?, ?, 0.0, 'PENDING')
-      `).run(betId, user.id, race_id, bet_type, normalizedSel, numStake);
-
-      const updatedUser = db.prepare('SELECT balance FROM users WHERE id = ?').get(user.id) as { balance: number };
-
-      db.exec('COMMIT;');
-
-      return NextResponse.json({
-        message: 'Bet placed successfully!',
-        bet_id: betId,
-        new_balance: updatedUser.balance,
+      const deduct = await tx.execute({
+        sql: 'UPDATE users SET balance = ROUND(balance - ?, 2) WHERE id = ? AND balance >= ?',
+        args: [numStake, user.id, numStake],
       });
-    } catch (txError) {
-      db.exec('ROLLBACK;');
-      throw txError;
+
+      if (deduct.rowsAffected !== 1) {
+        return { response: NextResponse.json({ error: 'Insufficient chips!' }, { status: 400 }) };
+      }
+
+      const betId = crypto.randomUUID();
+      await tx.execute({
+        sql: `
+          INSERT INTO bets (id, user_id, race_id, bet_type, selection, stake, payout, status)
+          VALUES (?, ?, ?, ?, ?, ?, 0.0, 'PENDING')
+        `,
+        args: [betId, user.id, cleanRaceId, validBetType, normalizedSel, numStake],
+      });
+
+      const updatedUser = await queryOne<{ balance: number }>(
+        tx,
+        'SELECT balance FROM users WHERE id = ?',
+        [user.id]
+      );
+
+      return { betId, newBalance: Number(updatedUser?.balance ?? 0) };
+    });
+
+    if ('response' in txResult && txResult.response) {
+      return txResult.response;
     }
-  } catch (error: unknown) {
+
+    return NextResponse.json({
+      message: 'Bet placed successfully!',
+      bet_id: txResult.betId,
+      new_balance: txResult.newBalance,
+    });
+  } catch (error) {
     console.error('Place bet error:', error);
-    const message = error instanceof Error ? error.message : 'Failed to place bet';
-    return NextResponse.json({ error: message }, { status: 500 });
+    return NextResponse.json({ error: 'Failed to place bet' }, { status: 500 });
   }
 }
-

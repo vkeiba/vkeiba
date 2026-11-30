@@ -1,3 +1,5 @@
+import { validateNetkeibaRaceId, validateNetkeibaUrl } from './security';
+
 export const JRA_BRACKET_COLORS: Record<number, string> = {
   1: '#f8fafc', // White (Bordered)
   2: '#18181b', // Black
@@ -70,20 +72,49 @@ export interface NetkeibaDayScanResult {
   races: NetkeibaDayRaceSummary[];
 }
 
-export async function parseNetkeibaRace(raceId: string): Promise<NetkeibaParsedRace> {
-  const targetUrl = `https://en.netkeiba.com/race/shutuba.html?race_id=${raceId}`;
+async function fetchNetkeibaSafe(initialUrl: URL): Promise<Response> {
+  let currentUrl = initialUrl;
+  for (let hop = 0; hop <= 2; hop++) {
+    const res = await fetch(currentUrl.toString(), {
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        Accept: 'text/html,application/xhtml+xml',
+      },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(10000),
+      next: { revalidate: 0 },
+    });
 
-  const res = await fetch(targetUrl, {
-    headers: {
-      'User-Agent':
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-      Accept: 'text/html,application/xhtml+xml',
-    },
-    next: { revalidate: 0 },
-  });
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get('location');
+      if (!location) {
+        throw new Error('Netkeiba redirect missing Location header');
+      }
+      const nextUrl = validateNetkeibaUrl(new URL(location, currentUrl).toString());
+      if (!nextUrl) {
+        throw new Error('Blocked unsafe redirect outside en.netkeiba.com');
+      }
+      currentUrl = nextUrl;
+      continue;
+    }
+
+    return res;
+  }
+  throw new Error('Too many redirects fetching Netkeiba');
+}
+
+export async function parseNetkeibaRace(raceId: string): Promise<NetkeibaParsedRace> {
+  const validRaceId = validateNetkeibaRaceId(raceId);
+  if (!validRaceId) {
+    throw new Error('Invalid Netkeiba race_id format (expected 12 digits)');
+  }
+
+  const targetUrl = new URL(`https://en.netkeiba.com/race/shutuba.html?race_id=${validRaceId}`);
+  const res = await fetchNetkeibaSafe(targetUrl);
 
   if (!res.ok) {
-    throw new Error(`Netkeiba returned status ${res.status} for race ${raceId}`);
+    throw new Error(`Netkeiba returned status ${res.status} for race ${validRaceId}`);
   }
 
   const html = await res.text();
@@ -114,7 +145,7 @@ export async function parseNetkeibaRace(raceId: string): Promise<NetkeibaParsedR
     raceName = `Race ${raceNum}`;
   }
 
-  const trackCode = raceId.slice(4, 6);
+  const trackCode = validRaceId.slice(4, 6);
   const trackFromCode = JRA_TRACK_CODES[trackCode];
   const trackMatch = titleText.match(/R\d+\s+([A-Za-z]+)/);
   const track = trackFromCode || (trackMatch ? trackMatch[1] : 'Tokyo');
@@ -157,7 +188,7 @@ export async function parseNetkeibaRace(raceId: string): Promise<NetkeibaParsedR
   // 2. Shutuba Table
   const tableMatch = html.match(/<table[^>]*class=["'][^"']*Shutuba_Table[^"']*["'][^>]*>([\s\S]*?)<\/table>/i);
   if (!tableMatch) {
-    throw new Error(`Could not find Shutuba_Table in netkeiba page for ${raceId}`);
+    throw new Error(`Could not find Shutuba_Table in netkeiba page for ${validRaceId}`);
   }
 
   const rows = tableMatch[1].match(/<tr[^>]*class=["'][^"']*HorseList[^"']*["'][^>]*>([\s\S]*?)<\/tr>/gi) || [];
@@ -201,7 +232,7 @@ export async function parseNetkeibaRace(raceId: string): Promise<NetkeibaParsedR
   });
 
   return {
-    race_id: raceId,
+    race_id: validRaceId,
     race_number: raceNum,
     name: raceName,
     track_name: trackName,
@@ -213,12 +244,18 @@ export async function parseNetkeibaRace(raceId: string): Promise<NetkeibaParsedR
 }
 
 export async function parseNetkeibaDayList(url: string): Promise<NetkeibaDayScanResult> {
+  const validatedUrl = validateNetkeibaUrl(url);
+  if (!validatedUrl) {
+    throw new Error('URL must target https://en.netkeiba.com/race/...');
+  }
+  const normalizedUrl = validatedUrl.toString();
+
   // 1. Determine requested venue from query params or URL keywords
-  const jyoMatch = url.match(/jyo_cd=(\d{2})/);
+  const jyoMatch = normalizedUrl.match(/jyo_cd=(\d{2})/);
   let requestedVenueCode = jyoMatch ? jyoMatch[1] : '';
 
   if (!requestedVenueCode) {
-    const lowerUrl = url.toLowerCase();
+    const lowerUrl = normalizedUrl.toLowerCase();
     for (const [code, name] of Object.entries(JRA_TRACK_CODES)) {
       if (lowerUrl.includes(name.toLowerCase())) {
         requestedVenueCode = code;
@@ -227,26 +264,16 @@ export async function parseNetkeibaDayList(url: string): Promise<NetkeibaDayScan
     }
   }
 
-  const kaisaiMatch = url.match(/kaisai_id=(\d{10})/);
+  const kaisaiMatch = normalizedUrl.match(/kaisai_id=(\d{10})/);
   const urlKaisaiId = kaisaiMatch ? kaisaiMatch[1] : '';
   if (!requestedVenueCode && urlKaisaiId) {
     requestedVenueCode = urlKaisaiId.slice(4, 6);
   }
 
-  const dateMatch = url.match(/kaisai_date=(\d{8})/);
+  const dateMatch = normalizedUrl.match(/kaisai_date=(\d{8})/);
   let dateStr = dateMatch ? dateMatch[1] : '';
-  if (!dateStr && urlKaisaiId) {
-    dateStr = urlKaisaiId.slice(0, 4);
-  }
 
-  const res = await fetch(url, {
-    headers: {
-      'User-Agent':
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-      Accept: 'text/html,application/xhtml+xml',
-    },
-    next: { revalidate: 0 },
-  });
+  const res = await fetchNetkeibaSafe(validatedUrl);
 
   if (!res.ok) {
     throw new Error(`Netkeiba returned status ${res.status} for race list`);

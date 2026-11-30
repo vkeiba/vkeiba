@@ -1,96 +1,105 @@
 import { NextResponse } from 'next/server';
-import { getDb } from '@/lib/db';
+import { getDb, queryAll, queryOne, runInTransaction } from '@/lib/db';
+import { parseJsonBody, requireAdmin } from '@/lib/security';
+import crypto from 'node:crypto';
+import type { InStatement } from '@libsql/client';
 
 export const dynamic = 'force-dynamic';
 
-const ADMIN_SECRET = process.env.ADMIN_KEY || 'vkeiba2026';
-
 export async function POST(request: Request) {
   try {
-    const adminKey = request.headers.get('x-admin-key');
-    if (adminKey !== ADMIN_SECRET) {
-      return NextResponse.json({ error: 'Unauthorized: Invalid Admin Secret' }, { status: 401 });
+    const authError = requireAdmin(request);
+    if (authError) return authError;
+
+    const parsed = await parseJsonBody<{ race_ids?: unknown }>(request);
+    if (!parsed.ok) return parsed.response;
+
+    const { race_ids } = parsed.data;
+    if (!Array.isArray(race_ids) || race_ids.length === 0 || race_ids.length > 100) {
+      return NextResponse.json(
+        { error: 'Please select between 1 and 100 races to delete' },
+        { status: 400 }
+      );
     }
 
-    const { race_ids } = await request.json();
-
-    if (!Array.isArray(race_ids) || race_ids.length === 0) {
-      return NextResponse.json({ error: 'Please select at least one race to delete' }, { status: 400 });
+    const cleanIds: string[] = [];
+    for (const rid of race_ids) {
+      if (typeof rid !== 'string' || !rid.trim()) {
+        return NextResponse.json({ error: 'All race_ids must be non-empty strings' }, { status: 400 });
+      }
+      cleanIds.push(rid.trim());
     }
+    const uniqueIds = Array.from(new Set(cleanIds));
 
-    const db = getDb();
+    const db = await getDb();
 
-    db.exec('BEGIN TRANSACTION;');
-    try {
-      const getRaceStmt = db.prepare('SELECT id, race_number, name, track_name, status FROM races WHERE id = ?');
-      const getPendingBetsStmt = db.prepare("SELECT user_id, stake FROM bets WHERE race_id = ? AND status = 'PENDING'");
-      const refundUserStmt = db.prepare('UPDATE users SET balance = balance + ? WHERE id = ?');
-      const deleteBetsStmt = db.prepare('DELETE FROM bets WHERE race_id = ?');
-      const deleteHorsesStmt = db.prepare('DELETE FROM horses WHERE race_id = ?');
-      const deleteResultsStmt = db.prepare('DELETE FROM race_results WHERE race_id = ?');
-      const deleteRaceStmt = db.prepare('DELETE FROM races WHERE id = ?');
-
+    const summary = await runInTransaction(db, async tx => {
       let deletedCount = 0;
       let totalRefundedBets = 0;
       let totalRefundedAmount = 0;
+      const stmts: InStatement[] = [];
 
-      for (const rid of race_ids) {
-        const race = getRaceStmt.get(rid) as {
+      for (const rid of uniqueIds) {
+        const race = await queryOne<{
           id: string;
           race_number: number;
           name: string;
           track_name: string;
           status: string;
-        } | undefined;
+        }>(tx, 'SELECT id, race_number, name, track_name, status FROM races WHERE id = ?', [rid]);
 
         if (!race) continue;
 
-        // If race was not settled, refund pending bets
         if (race.status !== 'SETTLED') {
-          const pendingBets = getPendingBetsStmt.all(rid) as unknown as { user_id: string; stake: number }[];
+          const pendingBets = await queryAll<{ user_id: string; stake: number }>(
+            tx,
+            "SELECT user_id, stake FROM bets WHERE race_id = ? AND status = 'PENDING'",
+            [rid]
+          );
           for (const b of pendingBets) {
-            refundUserStmt.run(b.stake, b.user_id);
+            stmts.push({
+              sql: 'UPDATE users SET balance = ROUND(balance + ?, 2) WHERE id = ?',
+              args: [b.stake, b.user_id],
+            });
             totalRefundedBets += 1;
             totalRefundedAmount += b.stake;
           }
         }
 
-        // Delete associated records & race
-        deleteBetsStmt.run(rid);
-        deleteHorsesStmt.run(rid);
-        deleteResultsStmt.run(rid);
-        deleteRaceStmt.run(rid);
+        stmts.push(
+          { sql: 'DELETE FROM bets WHERE race_id = ?', args: [rid] },
+          { sql: 'DELETE FROM horses WHERE race_id = ?', args: [rid] },
+          { sql: 'DELETE FROM race_results WHERE race_id = ?', args: [rid] },
+          { sql: 'DELETE FROM races WHERE id = ?', args: [rid] }
+        );
         deletedCount += 1;
       }
 
-      // If pending bets were refunded, announce in chat
       if (totalRefundedBets > 0) {
-        db.prepare(`
-          INSERT INTO chat_messages (id, user_id, message, is_system)
-          VALUES (?, null, ?, 1)
-        `).run(
-          `sys_batchdel_${Date.now()}`,
-          `📢 Batch removed ${deletedCount} race(s). ${totalRefundedBets} pending bet(s) (¥${totalRefundedAmount.toLocaleString()}) refunded in full!`
-        );
+        stmts.push({
+          sql: 'INSERT INTO chat_messages (id, user_id, message, is_system) VALUES (?, null, ?, 1)',
+          args: [
+            `sys_batchdel_${crypto.randomUUID()}`,
+            `📢 Batch removed ${deletedCount} race(s). ${totalRefundedBets} pending bet(s) (¥${Math.round(totalRefundedAmount * 100) / 100}) refunded in full!`,
+          ],
+        });
       }
 
-      db.exec('COMMIT;');
+      if (stmts.length > 0) {
+        await tx.batch(stmts);
+      }
 
-      return NextResponse.json({
-        message: `Successfully deleted ${deletedCount} race(s).`,
-        count: deletedCount,
-        refunded_bets: totalRefundedBets,
-        refunded_amount: totalRefundedAmount,
-      });
-    } catch (txErr) {
-      db.exec('ROLLBACK;');
-      throw txErr;
-    }
+      return { deletedCount, totalRefundedBets, totalRefundedAmount: Math.round(totalRefundedAmount * 100) / 100 };
+    });
+
+    return NextResponse.json({
+      message: `Successfully deleted ${summary.deletedCount} race(s).`,
+      count: summary.deletedCount,
+      refunded_bets: summary.totalRefundedBets,
+      refunded_amount: summary.totalRefundedAmount,
+    });
   } catch (error) {
     console.error('Batch delete error:', error);
-    return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Failed to batch delete races' },
-      { status: 500 }
-    );
+    return NextResponse.json({ error: 'Failed to batch delete races' }, { status: 500 });
   }
 }

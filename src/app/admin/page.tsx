@@ -77,7 +77,7 @@ const PRESET_RACES = [
 const PRESET_BADGES = ['🌟', '👑', '🍀', '🔥', '🐎', '🌸', '⚡', '💎', '🦅', '🐺', '🌙', '⚔️'];
 
 export default function AdminPage() {
-  const [adminKey, setAdminKey] = useState('');
+  const [adminKeyInput, setAdminKeyInput] = useState('');
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [adminTab, setAdminTab] = useState<'races' | 'clubs'>('races');
   const [loginError, setLoginError] = useState<string | null>(null);
@@ -131,7 +131,6 @@ export default function AdminPage() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-admin-key': adminKey,
         },
         body: JSON.stringify({ url: netkeibaUrl.trim() }),
       });
@@ -183,7 +182,6 @@ export default function AdminPage() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-admin-key': adminKey,
         },
         body: JSON.stringify({ url: urlToScan.trim() }),
       });
@@ -245,7 +243,6 @@ export default function AdminPage() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-admin-key': adminKey,
         },
         body: JSON.stringify({
           race_ids: selectedRaceIds,
@@ -267,23 +264,23 @@ export default function AdminPage() {
   }
 
   useEffect(() => {
-    const saved = sessionStorage.getItem('vkeiba_admin_key') || localStorage.getItem('vkeiba_admin_key');
-    if (saved) {
-      setAdminKey(saved);
-      fetch('/api/admin/verify', { headers: { 'x-admin-key': saved } })
-        .then(res => {
-          if (res.ok) {
-            setIsAuthenticated(true);
-          } else {
-            sessionStorage.removeItem('vkeiba_admin_key');
-            localStorage.removeItem('vkeiba_admin_key');
-            setIsAuthenticated(false);
+    sessionStorage.removeItem('vkeiba_admin_key');
+    localStorage.removeItem('vkeiba_admin_key');
+    fetch('/api/admin/verify')
+      .then(async res => {
+        if (res.ok) {
+          setIsAuthenticated(true);
+        } else {
+          if (res.status === 503) {
+            const data = await res.json().catch(() => ({}));
+            setLoginError(data.error || 'ADMIN_KEY is not configured on the server.');
           }
-        })
-        .catch(() => {
           setIsAuthenticated(false);
-        });
-    }
+        }
+      })
+      .catch(() => {
+        setIsAuthenticated(false);
+      });
   }, []);
 
   async function fetchRaces() {
@@ -301,9 +298,7 @@ export default function AdminPage() {
 
   async function fetchClubs() {
     try {
-      const res = await fetch('/api/admin/clubs', {
-        headers: { 'x-admin-key': adminKey },
-      });
+      const res = await fetch('/api/admin/clubs');
       const data = await res.json();
       if (data.clubs) setClubs(data.clubs);
     } catch (err) {
@@ -320,23 +315,24 @@ export default function AdminPage() {
 
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
-    const key = adminKey.trim();
+    const key = adminKeyInput.trim();
     if (!key) return;
     setLoginError(null);
     setLoggingIn(true);
     try {
       const res = await fetch('/api/admin/verify', {
-        headers: { 'x-admin-key': key },
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key }),
       });
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || 'Invalid Admin Secret key. Default: vkeiba2026');
+        throw new Error(data.error || 'Invalid Admin Secret key.');
       }
-      sessionStorage.setItem('vkeiba_admin_key', key);
-      localStorage.setItem('vkeiba_admin_key', key);
+      setAdminKeyInput('');
       setIsAuthenticated(true);
     } catch (err: unknown) {
-      setLoginError(err instanceof Error ? err.message : 'Invalid Admin Secret key (Default: vkeiba2026)');
+      setLoginError(err instanceof Error ? err.message : 'Invalid Admin Secret key');
     } finally {
       setLoggingIn(false);
     }
@@ -385,7 +381,6 @@ export default function AdminPage() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-admin-key': adminKey,
         },
         body: JSON.stringify({ status }),
       });
@@ -404,9 +399,6 @@ export default function AdminPage() {
     try {
       const res = await fetch(`/api/admin/races/${raceId}`, {
         method: 'DELETE',
-        headers: {
-          'x-admin-key': adminKey,
-        },
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to delete race');
@@ -446,7 +438,6 @@ export default function AdminPage() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-admin-key': adminKey,
         },
         body: JSON.stringify({ race_ids: idsToDelete }),
       });
@@ -479,7 +470,6 @@ export default function AdminPage() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-admin-key': adminKey,
         },
         body: JSON.stringify({
           first_horse_id: firstPlace,
@@ -511,7 +501,6 @@ export default function AdminPage() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-admin-key': adminKey,
         },
         body: JSON.stringify({
           race_number: Number(newRaceNum),
@@ -567,7 +556,6 @@ export default function AdminPage() {
           method: 'PUT',
           headers: {
             'Content-Type': 'application/json',
-            'x-admin-key': adminKey,
           },
           body: JSON.stringify({
             name: clubName.trim(),
@@ -584,7 +572,6 @@ export default function AdminPage() {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'x-admin-key': adminKey,
           },
           body: JSON.stringify({
             name: clubName.trim(),
@@ -611,7 +598,6 @@ export default function AdminPage() {
     try {
       const res = await fetch(`/api/admin/clubs/${clubId}`, {
         method: 'DELETE',
-        headers: { 'x-admin-key': adminKey },
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to delete club');
@@ -638,7 +624,7 @@ export default function AdminPage() {
   };
 
   const removeRunner = (index: number) => {
-    if (newHorses.length <= 2) return;
+    if (newHorses.length <= 3) return;
     setNewHorses(newHorses.filter((_, i) => i !== index));
   };
 
@@ -651,30 +637,23 @@ export default function AdminPage() {
             <h1 className="text-lg font-bold">vKeiba Admin Access</h1>
           </div>
           <p className="text-xs text-zinc-400">
-            Enter your admin secret key to manage paddocks, lock races, and calculate parimutuel payouts. (Default: <code className="text-emerald-400">vkeiba2026</code>)
+            Enter your configured <code className="text-emerald-400">ADMIN_KEY</code> to manage paddocks, lock races, and calculate parimutuel payouts.
           </p>
           {loginError && (
-            <div className="p-3 bg-red-950/80 border border-red-500/50 rounded-xl text-xs text-red-300 flex items-center justify-between">
+            <div className="p-3 bg-red-950/80 border border-red-500/50 rounded-xl text-xs text-red-300">
               <span>{loginError}</span>
-              <button
-                type="button"
-                onClick={() => { setAdminKey('vkeiba2026'); setLoginError(null); }}
-                className="px-2 py-1 bg-red-900/80 hover:bg-red-800 text-white rounded text-[11px] font-bold cursor-pointer"
-              >
-                Use Default
-              </button>
             </div>
           )}
           <input
             type="password"
-            value={adminKey}
-            onChange={e => { setAdminKey(e.target.value); setLoginError(null); }}
-            placeholder="Admin Secret Key (e.g. vkeiba2026)"
+            value={adminKeyInput}
+            onChange={e => { setAdminKeyInput(e.target.value); setLoginError(null); }}
+            placeholder="Admin Secret Key"
             className="w-full px-4 py-2.5 bg-zinc-950 border border-zinc-700 rounded-xl text-white text-sm focus:outline-none focus:border-amber-400 font-mono"
           />
           <button
             type="submit"
-            disabled={loggingIn || !adminKey.trim()}
+            disabled={loggingIn || !adminKeyInput.trim()}
             className="w-full py-2.5 bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold rounded-xl text-sm transition-colors cursor-pointer disabled:opacity-50"
           >
             {loggingIn ? 'Verifying Key...' : 'Unlock Dashboard'}
@@ -702,9 +681,8 @@ export default function AdminPage() {
           </div>
 
           <button
-            onClick={() => {
-              sessionStorage.removeItem('vkeiba_admin_key');
-              localStorage.removeItem('vkeiba_admin_key');
+            onClick={async () => {
+              await fetch('/api/admin/verify', { method: 'DELETE' }).catch(() => {});
               setIsAuthenticated(false);
             }}
             className="text-xs text-zinc-500 hover:text-zinc-300"
@@ -721,9 +699,7 @@ export default function AdminPage() {
             {error.includes('Unauthorized') && (
               <button
                 onClick={() => {
-                  sessionStorage.removeItem('vkeiba_admin_key');
-                  localStorage.removeItem('vkeiba_admin_key');
-                  setAdminKey('');
+                  setAdminKeyInput('');
                   setIsAuthenticated(false);
                   setError(null);
                 }}
@@ -1386,9 +1362,8 @@ export default function AdminPage() {
                           placeholder="Horse Name"
                           value={h.name}
                           onChange={e => {
-                            const updated = [...newHorses];
-                            updated[i].name = e.target.value;
-                            setNewHorses(updated);
+                            const val = e.target.value;
+                            setNewHorses(prev => prev.map((item, idx) => (idx === i ? { ...item, name: val } : item)));
                           }}
                           className="flex-1 px-2 py-1 bg-zinc-900 border border-zinc-700 rounded text-white text-xs"
                           required
@@ -1398,9 +1373,8 @@ export default function AdminPage() {
                           placeholder="Jockey"
                           value={h.jockey}
                           onChange={e => {
-                            const updated = [...newHorses];
-                            updated[i].jockey = e.target.value;
-                            setNewHorses(updated);
+                            const val = e.target.value;
+                            setNewHorses(prev => prev.map((item, idx) => (idx === i ? { ...item, jockey: val } : item)));
                           }}
                           className="w-28 px-2 py-1 bg-zinc-900 border border-zinc-700 rounded text-white text-xs"
                         />
@@ -1410,9 +1384,10 @@ export default function AdminPage() {
                           placeholder="Odds"
                           value={h.morning_line_odds}
                           onChange={e => {
-                            const updated = [...newHorses];
-                            updated[i].morning_line_odds = Number(e.target.value);
-                            setNewHorses(updated);
+                            const val = Number(e.target.value);
+                            setNewHorses(prev =>
+                              prev.map((item, idx) => (idx === i ? { ...item, morning_line_odds: val } : item))
+                            );
                           }}
                           className="w-16 px-2 py-1 bg-zinc-900 border border-zinc-700 rounded text-white text-xs font-mono"
                         />

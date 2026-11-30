@@ -8,7 +8,7 @@ interface DeviceSyncModalProps {
   isOpen: boolean;
   onClose: () => void;
   user: User | null;
-  onUserSynced: (newUser: User, newToken: string) => void;
+  onUserSynced: (newUser: User) => void;
 }
 
 export default function DeviceSyncModal({
@@ -50,9 +50,6 @@ export default function DeviceSyncModal({
     try {
       const res = await fetch('/api/auth/sync/generate', {
         method: 'POST',
-        headers: {
-          'x-user-token': localStorage.getItem('vkeiba_token') || '',
-        },
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to generate code');
@@ -85,8 +82,7 @@ export default function DeviceSyncModal({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to claim code');
 
-      localStorage.setItem('vkeiba_token', data.token);
-      onUserSynced(data.user, data.token);
+      onUserSynced(data.user);
       onClose();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Error linking account');

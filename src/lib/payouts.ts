@@ -1,4 +1,4 @@
-import { Bet, BetType } from './types';
+import type { Bet, BetType } from './types';
 
 export interface SettlementResult {
   race_id: string;
@@ -13,9 +13,50 @@ export interface SettlementResult {
   pool_breakdown: Record<string, { total: number; winners: number; payoutRate?: number; note?: string }>;
 }
 
+const BET_LEG_COUNT: Record<BetType, number> = {
+  WIN: 1,
+  PLACE: 1,
+  QUINELLA: 2,
+  WIDE: 2,
+  EXACTA: 2,
+  TRIO: 3,
+  TRIFECTA: 3,
+};
+
+/** Parses a dash-separated runner selection into unique positive integers. */
+export function parseSelectionParts(selection: string): number[] | null {
+  if (typeof selection !== 'string') return null;
+  const trimmed = selection.trim();
+  if (!/^\d+(-\d+){0,2}$/.test(trimmed)) return null;
+  const parts = trimmed.split('-').map(Number);
+  if (parts.some(n => !Number.isSafeInteger(n) || n < 1)) return null;
+  if (new Set(parts).size !== parts.length) return null;
+  return parts;
+}
+
+/** Validates selection arity, distinct runners, and optional race post positions; normalizes unordered types. */
+export function parseAndValidateSelection(
+  betType: BetType,
+  selection: string,
+  validPostPositions?: Set<number>
+): string | null {
+  const parts = parseSelectionParts(selection);
+  if (!parts || parts.length !== BET_LEG_COUNT[betType]) {
+    return null;
+  }
+  if (validPostPositions && !parts.every(p => validPostPositions.has(p))) {
+    return null;
+  }
+  if (betType === 'QUINELLA' || betType === 'WIDE' || betType === 'TRIO') {
+    parts.sort((a, b) => a - b);
+  }
+  return parts.join('-');
+}
+
 // Normalize unordered combinations (e.g. Quinella, Trio, Wide) so post numbers are sorted
 export function normalizeSelection(betType: BetType, selection: string): string {
-  const parts = selection.split('-').map(Number);
+  const parts = parseSelectionParts(selection);
+  if (!parts) return selection.trim();
   if (betType === 'QUINELLA' || betType === 'WIDE' || betType === 'TRIO') {
     parts.sort((a, b) => a - b);
   }
@@ -26,7 +67,8 @@ export function calculateParimutuelSettlement(
   bets: Bet[],
   firstPos: number,
   secondPos: number,
-  thirdPos: number
+  thirdPos: number,
+  validPostPositions?: Set<number>
 ): SettlementResult {
   const betsByType: Record<BetType, Bet[]> = {
     WIN: bets.filter(b => b.bet_type === 'WIN'),
@@ -189,7 +231,15 @@ export function calculateParimutuelSettlement(
 
   // Consolation fallback if nobody hit exact 1-2
   if (exactaWinningStake === 0 && exactaPool > 0) {
-    const consolation = betsByType.EXACTA.filter(b => b.selection.startsWith(`${firstPos}-`));
+    const consolation = betsByType.EXACTA.filter(b => {
+      const parts = parseSelectionParts(b.selection);
+      return (
+        parts !== null &&
+        parts.length === 2 &&
+        (!validPostPositions || parts.every(p => validPostPositions.has(p))) &&
+        parts[0] === firstPos
+      );
+    });
     const conStake = consolation.reduce((acc, b) => acc + b.stake, 0);
     if (conStake > 0) {
       exactaWinningBets = consolation;
@@ -253,7 +303,16 @@ export function calculateParimutuelSettlement(
 
   // Consolation fallback if nobody hit exact 1-2-3: check 1st and 2nd exact
   if (trifectaWinningStake === 0 && trifectaPool > 0) {
-    const tier2 = betsByType.TRIFECTA.filter(b => b.selection.startsWith(`${firstPos}-${secondPos}-`));
+    const tier2 = betsByType.TRIFECTA.filter(b => {
+      const parts = parseSelectionParts(b.selection);
+      return (
+        parts !== null &&
+        parts.length === 3 &&
+        (!validPostPositions || parts.every(p => validPostPositions.has(p))) &&
+        parts[0] === firstPos &&
+        parts[1] === secondPos
+      );
+    });
     const tier2Stake = tier2.reduce((acc, b) => acc + b.stake, 0);
     if (tier2Stake > 0) {
       trifectaWinningBets = tier2;

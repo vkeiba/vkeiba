@@ -1,24 +1,30 @@
 import { NextResponse } from 'next/server';
-import { getDb } from '@/lib/db';
+import { executeSql, getDb, queryAll, queryOne } from '@/lib/db';
 import crypto from 'node:crypto';
-
-const ADMIN_SECRET = process.env.ADMIN_KEY || 'vkeiba2026';
+import {
+  isValidHexColor,
+  parseJsonBody,
+  requireAdmin,
+  sanitizeOptionalText,
+  sanitizeText,
+} from '@/lib/security';
 
 export async function GET(request: Request) {
   try {
-    const adminKey = request.headers.get('x-admin-key');
-    if (adminKey !== ADMIN_SECRET) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
+    const authError = requireAdmin(request);
+    if (authError) return authError;
 
-    const db = getDb();
-    const clubs = db.prepare(`
-      SELECT c.*, COUNT(u.id) as member_count
-      FROM clubs c
-      LEFT JOIN users u ON c.id = u.club_id
-      GROUP BY c.id
-      ORDER BY c.name ASC
-    `).all();
+    const db = await getDb();
+    const clubs = await queryAll(
+      db,
+      `
+        SELECT c.*, COUNT(u.id) as member_count
+        FROM clubs c
+        LEFT JOIN users u ON c.id = u.club_id
+        GROUP BY c.id
+        ORDER BY c.name ASC
+      `
+    );
 
     return NextResponse.json({ clubs });
   } catch (error) {
@@ -29,31 +35,50 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    const adminKey = request.headers.get('x-admin-key');
-    if (adminKey !== ADMIN_SECRET) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    const authError = requireAdmin(request);
+    if (authError) return authError;
+
+    const parsed = await parseJsonBody<{
+      name?: unknown;
+      badge?: unknown;
+      color?: unknown;
+      description?: unknown;
+    }>(request);
+    if (!parsed.ok) return parsed.response;
+
+    const cleanName = sanitizeText(parsed.data.name, 60);
+    if (!cleanName) {
+      return NextResponse.json({ error: 'Club name is required (1-60 characters)' }, { status: 400 });
     }
 
-    const { name, badge, color, description } = await request.json();
-    if (!name || !name.trim()) {
-      return NextResponse.json({ error: 'Club name is required' }, { status: 400 });
+    const cleanBadge = sanitizeOptionalText(parsed.data.badge, 16);
+    if (cleanBadge === null) {
+      return NextResponse.json({ error: 'Badge must be a string up to 16 characters' }, { status: 400 });
     }
 
-    const db = getDb();
-    const clubId = `club_${Date.now()}_${crypto.randomInt(100, 999)}`;
+    const rawColor = parsed.data.color === undefined || parsed.data.color === '' ? '#3b82f6' : parsed.data.color;
+    if (!isValidHexColor(rawColor)) {
+      return NextResponse.json({ error: 'Color must be a 6-digit hex code (e.g. #3b82f6)' }, { status: 400 });
+    }
 
-    db.prepare(`
-      INSERT INTO clubs (id, name, badge, color, description)
-      VALUES (?, ?, ?, ?, ?)
-    `).run(
-      clubId,
-      name.trim(),
-      (badge || '').trim(),
-      color || '#3b82f6',
-      description ? description.trim() : ''
+    const cleanDesc = sanitizeOptionalText(parsed.data.description, 200);
+    if (cleanDesc === null) {
+      return NextResponse.json({ error: 'Description must be a string up to 200 characters' }, { status: 400 });
+    }
+
+    const db = await getDb();
+    const clubId = `club_${crypto.randomUUID()}`;
+
+    await executeSql(
+      db,
+      `
+        INSERT INTO clubs (id, name, badge, color, description)
+        VALUES (?, ?, ?, ?, ?)
+      `,
+      [clubId, cleanName, cleanBadge, rawColor.trim(), cleanDesc]
     );
 
-    const created = db.prepare('SELECT * FROM clubs WHERE id = ?').get(clubId);
+    const created = await queryOne(db, 'SELECT * FROM clubs WHERE id = ?', [clubId]);
     return NextResponse.json({ message: 'Club created successfully', club: created });
   } catch (error) {
     console.error('Create club error:', error);

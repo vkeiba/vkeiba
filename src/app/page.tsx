@@ -40,30 +40,30 @@ export default function HomePage() {
   const [rightColTab, setRightColTab] = useState<'slip' | 'chat'>('slip');
 
   // Admin instant controls
-  const [adminKey, setAdminKey] = useState<string | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
   const [adminActionLoading, setAdminActionLoading] = useState(false);
 
   useEffect(() => {
-    const key = typeof window !== 'undefined'
-      ? (sessionStorage.getItem('vkeiba_admin_key') || localStorage.getItem('vkeiba_admin_key'))
-      : null;
-    if (key) setAdminKey(key);
+    fetch('/api/admin/verify')
+      .then(res => setIsAdmin(res.ok))
+      .catch(() => setIsAdmin(false));
   }, []);
 
   async function handleAdminStatusChange(raceId: string, status: 'OPEN' | 'LOCKED') {
-    if (!adminKey) return;
+    if (!isAdmin) return;
     setAdminActionLoading(true);
     try {
       const res = await fetch(`/api/admin/races/${raceId}/status`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-admin-key': adminKey,
         },
-        body: JSON.stringify({ status, close_now: status === 'LOCKED' }),
+        body: JSON.stringify({ status }),
       });
       if (res.ok) {
         await fetchRaces();
+      } else if (res.status === 401) {
+        setIsAdmin(false);
       }
     } catch (err) {
       console.error('Failed to change status:', err);
@@ -79,35 +79,42 @@ export default function HomePage() {
     return () => clearInterval(timer);
   }, []);
 
-  // Initialize or fetch user session
+  // Initialize or fetch user session (migrating legacy localStorage tokens to HttpOnly cookie)
   const initSession = useCallback(async () => {
     try {
-      let token = localStorage.getItem('vkeiba_token');
-      if (!token) {
-        // Create brand new anonymous user
-        const res = await fetch('/api/auth/session', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({}),
+      const legacyToken = localStorage.getItem('vkeiba_token');
+      let res = await fetch('/api/auth/session');
+
+      if (res.status === 401 && legacyToken) {
+        res = await fetch('/api/auth/session', {
+          headers: { 'x-user-token': legacyToken },
         });
+      }
+
+      if (res.ok) {
         const data = await res.json();
+        if (legacyToken) localStorage.removeItem('vkeiba_token');
         if (data.user) {
-          localStorage.setItem('vkeiba_token', data.user.token);
           setUser(data.user);
           setClubs(data.clubs || []);
+          return;
         }
-      } else {
-        // Retrieve existing session
-        const res = await fetch('/api/auth/session', {
-          headers: { 'x-user-token': token },
-        });
-        const data = await res.json();
+      }
+
+      if (legacyToken) {
+        localStorage.removeItem('vkeiba_token');
+      }
+
+      const createRes = await fetch('/api/auth/session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      if (createRes.ok) {
+        const data = await createRes.json();
         if (data.user) {
           setUser(data.user);
           setClubs(data.clubs || []);
-        } else {
-          // Token invalid, clear and re-init
-          localStorage.removeItem('vkeiba_token');
         }
       }
     } catch (err) {
@@ -122,23 +129,20 @@ export default function HomePage() {
       const data = await res.json();
       if (data.races) {
         setRaces(data.races);
-        if (!selectedRaceId && data.races.length > 0) {
-          setSelectedRaceId(data.races[0].id);
+        if (data.races.length > 0) {
+          setSelectedRaceId(prev => prev || data.races[0].id);
         }
       }
     } catch (err) {
       console.error('Failed to fetch races:', err);
     }
-  }, [selectedRaceId]);
+  }, []);
 
   // Fetch user bets
   const fetchMyBets = useCallback(async () => {
-    const token = localStorage.getItem('vkeiba_token');
-    if (!token) return;
     try {
-      const res = await fetch('/api/bets', {
-        headers: { 'x-user-token': token },
-      });
+      const res = await fetch('/api/bets');
+      if (!res.ok) return;
       const data = await res.json();
       if (data.bets) {
         setMyBets(data.bets);
@@ -153,13 +157,25 @@ export default function HomePage() {
     fetchRaces();
     fetchMyBets();
 
-    // Poll for live pool updates and race state changes
+    // Poll for live pool updates and race state changes while tab is visible
     const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       fetchRaces();
       fetchMyBets();
-    }, 4000);
+    }, 8000);
 
-    return () => clearInterval(interval);
+    const handleVisibilityChange = () => {
+      if (!document.hidden) {
+        fetchRaces();
+        fetchMyBets();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
   }, [initSession, fetchRaces, fetchMyBets]);
 
   async function handleManualRefresh() {
@@ -306,7 +322,7 @@ export default function HomePage() {
                     })()}
 
                     {/* Admin Instant Override Buttons */}
-                    {adminKey && activeRace.status === 'OPEN' && (
+                    {isAdmin && activeRace.status === 'OPEN' && (
                       <button
                         onClick={() => handleAdminStatusChange(activeRace.id, 'LOCKED')}
                         disabled={adminActionLoading}
@@ -318,7 +334,7 @@ export default function HomePage() {
                       </button>
                     )}
 
-                    {adminKey && activeRace.status === 'LOCKED' && (
+                    {isAdmin && activeRace.status === 'LOCKED' && (
                       <button
                         onClick={() => handleAdminStatusChange(activeRace.id, 'OPEN')}
                         disabled={adminActionLoading}
@@ -492,20 +508,22 @@ export default function HomePage() {
         isOpen={isSyncOpen}
         onClose={() => setIsSyncOpen(false)}
         user={user}
-        onUserSynced={(newUser, newToken) => {
+        onUserSynced={newUser => {
           setUser(newUser);
           fetchMyBets();
         }}
       />
 
       {/* Profile & Club Selector Modal */}
-      <ProfileModal
-        isOpen={isProfileOpen}
-        onClose={() => setIsProfileOpen(false)}
-        user={user}
-        clubs={clubs}
-        onProfileUpdated={updated => setUser(updated)}
-      />
+      {isProfileOpen && (
+        <ProfileModal
+          isOpen={isProfileOpen}
+          onClose={() => setIsProfileOpen(false)}
+          user={user}
+          clubs={clubs}
+          onProfileUpdated={updated => setUser(updated)}
+        />
+      )}
     </div>
   );
 }

@@ -40,7 +40,6 @@ export default function ProfileModal({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          token: localStorage.getItem('vkeiba_token'),
           display_name: displayName.trim(),
           club_id: selectedClub,
         }),

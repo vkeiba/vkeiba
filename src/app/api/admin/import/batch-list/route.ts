@@ -1,23 +1,27 @@
 import { NextResponse } from 'next/server';
 import { parseNetkeibaDayList } from '@/lib/netkeiba';
+import { parseJsonBody, requireAdmin, validateNetkeibaUrl } from '@/lib/security';
 
 export const dynamic = 'force-dynamic';
-
-const ADMIN_SECRET = process.env.ADMIN_KEY || 'vkeiba2026';
+export const maxDuration = 60;
 
 export async function POST(request: Request) {
   try {
-    const adminKey = request.headers.get('x-admin-key');
-    if (adminKey !== ADMIN_SECRET) {
-      return NextResponse.json({ error: 'Unauthorized: Invalid Admin Secret' }, { status: 401 });
+    const authError = requireAdmin(request);
+    if (authError) return authError;
+
+    const parsed = await parseJsonBody<{ url?: unknown }>(request);
+    if (!parsed.ok) return parsed.response;
+
+    const validatedUrl = validateNetkeibaUrl(parsed.data.url);
+    if (!validatedUrl) {
+      return NextResponse.json(
+        { error: 'URL must target https://en.netkeiba.com/race/...' },
+        { status: 400 }
+      );
     }
 
-    const { url } = await request.json();
-    if (!url || typeof url !== 'string') {
-      return NextResponse.json({ error: 'Valid Netkeiba day list URL is required' }, { status: 400 });
-    }
-
-    const data = await parseNetkeibaDayList(url.trim());
+    const data = await parseNetkeibaDayList(validatedUrl.toString());
 
     if (!data.races || data.races.length === 0) {
       return NextResponse.json(
@@ -37,9 +41,6 @@ export async function POST(request: Request) {
     });
   } catch (error) {
     console.error('Netkeiba batch list error:', error);
-    return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Failed to scan Netkeiba day list' },
-      { status: 500 }
-    );
+    return NextResponse.json({ error: 'Failed to scan Netkeiba day list' }, { status: 502 });
   }
 }

@@ -1,8 +1,8 @@
 'use client';
 
 import React, { useState, useEffect, useRef } from 'react';
-import { Send, MessageSquare, Sparkles, Volume2, Flame } from 'lucide-react';
-import { ChatMessage, User } from '@/lib/types';
+import { Send, MessageSquare } from 'lucide-react';
+import type { ChatMessage, User } from '@/lib/types';
 
 interface PaddockChatProps {
   user: User | null;
@@ -12,26 +12,44 @@ export default function PaddockChat({ user }: PaddockChatProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inputText, setInputText] = useState('');
   const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const isInitialLoad = useRef(true);
 
-  async function fetchMessages() {
-    try {
-      const res = await fetch('/api/chat');
-      const data = await res.json();
-      if (data.messages) {
-        setMessages(data.messages);
-      }
-    } catch (err) {
-      console.error('Chat fetch error:', err);
-    }
-  }
-
   useEffect(() => {
-    fetchMessages();
-    const interval = setInterval(fetchMessages, 1500);
-    return () => clearInterval(interval);
-  }, []);
+    let cancelled = false;
+
+    const loadMessages = async () => {
+      try {
+        const res = await fetch('/api/chat');
+        const data = await res.json();
+        if (!cancelled && data.messages) {
+          setMessages(data.messages);
+        }
+      } catch (err) {
+        console.error('Chat fetch error:', err);
+      }
+    };
+
+    void loadMessages();
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      void loadMessages();
+    }, 4000);
+
+    const handleVisibilityChange = () => {
+      if (!document.hidden) {
+        void loadMessages();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [user?.id]);
 
   // Auto-scroll to bottom on new messages
   useEffect(() => {
@@ -51,13 +69,11 @@ export default function PaddockChat({ user }: PaddockChatProps) {
 
   async function handleSendMessage(e: React.FormEvent) {
     e.preventDefault();
-    if (!inputText.trim() || sending) return;
-
-    const token = localStorage.getItem('vkeiba_token');
-    if (!token) return;
+    if (!inputText.trim() || sending || !user) return;
 
     const toSend = inputText.trim();
     setInputText('');
+    setSendError(null);
     setSending(true);
 
     try {
@@ -65,12 +81,17 @@ export default function PaddockChat({ user }: PaddockChatProps) {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-user-token': token,
         },
         body: JSON.stringify({ message: toSend }),
       });
 
       const data = await res.json();
+      if (!res.ok) {
+        setInputText(toSend);
+        setSendError(data.error || 'Failed to send message');
+        return;
+      }
+
       if (data.message) {
         setMessages(prev => [...prev, data.message]);
         if (scrollRef.current) {
@@ -83,6 +104,8 @@ export default function PaddockChat({ user }: PaddockChatProps) {
       }
     } catch (err) {
       console.error('Send message error:', err);
+      setInputText(toSend);
+      setSendError('Network error sending message');
     } finally {
       setSending(false);
     }
@@ -116,7 +139,7 @@ export default function PaddockChat({ user }: PaddockChatProps) {
             );
           }
 
-          const isMe = msg.user_id === user?.id;
+          const isMe = Boolean(msg.is_mine);
 
           return (
             <div
@@ -125,23 +148,8 @@ export default function PaddockChat({ user }: PaddockChatProps) {
             >
               {/* Sender Tag */}
               <div className="flex items-center space-x-1.5 text-[10px] text-zinc-400">
-                {msg.club_badge ? (
-                  <span className="text-xs">{msg.club_badge}</span>
-                ) : msg.club_color ? (
-                  <span
-                    style={{ backgroundColor: msg.club_color }}
-                    className="w-2 h-2 rounded-full inline-block shrink-0"
-                  />
-                ) : null}
-                <span
-                  style={{ color: msg.club_color || '#a1a1aa' }}
-                  className="font-bold"
-                >
-                  {msg.club_name || 'Free Agent'}
-                </span>
-                <span className="text-zinc-500">•</span>
                 <span className="font-semibold text-zinc-300">
-                  {msg.display_name || 'Anonymous'}
+                  {msg.display_name || 'Neigha'}
                   {isMe && <span className="text-emerald-400 ml-1">(You)</span>}
                 </span>
               </div>
@@ -162,13 +170,18 @@ export default function PaddockChat({ user }: PaddockChatProps) {
       </div>
 
       {/* Input Bar */}
+      {sendError && (
+        <div className="px-3 py-1.5 bg-red-950/60 border-t border-red-500/30 text-[11px] text-red-300">
+          {sendError}
+        </div>
+      )}
       <form onSubmit={handleSendMessage} className="p-2.5 border-t border-zinc-800 bg-zinc-950/80 flex items-center space-x-2">
         <input
           type="text"
           maxLength={280}
           value={inputText}
           onChange={e => setInputText(e.target.value)}
-          placeholder={`Chat as ${user?.display_name || 'Anonymous'}...`}
+          placeholder="Chat anonymously as Neigha..."
           className="flex-1 px-3 py-2 bg-zinc-900 border border-zinc-700 rounded-xl text-white text-xs placeholder-zinc-500 focus:outline-none focus:border-emerald-500"
         />
         <button

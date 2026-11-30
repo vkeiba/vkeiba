@@ -1,25 +1,40 @@
 import { NextResponse } from 'next/server';
-import { getDb } from '@/lib/db';
+import { getDb, queryAll, queryOne, runInTransaction } from '@/lib/db';
 import { calculateParimutuelSettlement } from '@/lib/payouts';
-import { Bet, Horse, getRaceCode } from '@/lib/types';
-
-const ADMIN_SECRET = process.env.ADMIN_KEY || 'vkeiba2026';
+import { type Bet, type Horse, getRaceCode } from '@/lib/types';
+import { parseJsonBody, requireAdmin } from '@/lib/security';
+import crypto from 'node:crypto';
+import type { InStatement } from '@libsql/client';
 
 export async function POST(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const adminKey = request.headers.get('x-admin-key');
-    if (adminKey !== ADMIN_SECRET) {
-      return NextResponse.json({ error: 'Unauthorized: Invalid Admin Secret' }, { status: 401 });
-    }
+    const authError = requireAdmin(request);
+    if (authError) return authError;
 
     const { id } = await params;
-    const { first_horse_id, second_horse_id, third_horse_id } = await request.json();
+    const parsed = await parseJsonBody<{
+      first_horse_id?: unknown;
+      second_horse_id?: unknown;
+      third_horse_id?: unknown;
+    }>(request);
+    if (!parsed.ok) return parsed.response;
 
-    if (!first_horse_id || !second_horse_id || !third_horse_id) {
-      return NextResponse.json({ error: '1st, 2nd, and 3rd place horses must all be selected' }, { status: 400 });
+    const { first_horse_id, second_horse_id, third_horse_id } = parsed.data;
+    if (
+      typeof first_horse_id !== 'string' ||
+      typeof second_horse_id !== 'string' ||
+      typeof third_horse_id !== 'string' ||
+      !first_horse_id ||
+      !second_horse_id ||
+      !third_horse_id
+    ) {
+      return NextResponse.json(
+        { error: '1st, 2nd, and 3rd place horses must all be selected' },
+        { status: 400 }
+      );
     }
 
     if (
@@ -30,89 +45,120 @@ export async function POST(
       return NextResponse.json({ error: 'Finishing horses must all be distinct' }, { status: 400 });
     }
 
-    const db = getDb();
+    const db = await getDb();
 
-    // Verify race
-    const race = db.prepare('SELECT * FROM races WHERE id = ?').get(id) as {
-      id: string;
-      status: string;
-      race_number: number;
-      name: string;
-      track_name: string;
-    } | undefined;
-    if (!race) {
-      return NextResponse.json({ error: 'Race not found' }, { status: 404 });
-    }
+    const txResult = await runInTransaction(db, async tx => {
+      const race = await queryOne<{
+        id: string;
+        status: string;
+        race_number: number;
+        name: string;
+        track_name: string;
+      }>(tx, 'SELECT * FROM races WHERE id = ?', [id]);
 
-    if (race.status === 'SETTLED') {
-      return NextResponse.json({ error: 'This race has already been settled!' }, { status: 400 });
-    }
+      if (!race) {
+        return { errorResponse: NextResponse.json({ error: 'Race not found' }, { status: 404 }) };
+      }
 
-    // Get horses to find their post positions
-    const horses = db.prepare('SELECT * FROM horses WHERE race_id = ?').all(id) as unknown as Horse[];
-    const h1 = horses.find(h => h.id === first_horse_id);
-    const h2 = horses.find(h => h.id === second_horse_id);
-    const h3 = horses.find(h => h.id === third_horse_id);
+      if (race.status === 'SETTLED') {
+        return { errorResponse: NextResponse.json({ error: 'This race has already been settled!' }, { status: 400 }) };
+      }
 
-    if (!h1 || !h2 || !h3) {
-      return NextResponse.json({ error: 'One or more selected horses do not belong to this race' }, { status: 400 });
-    }
+      if (race.status === 'CANCELLED') {
+        return { errorResponse: NextResponse.json({ error: 'Cannot settle a cancelled race' }, { status: 400 }) };
+      }
 
-    // Get all bets for this race
-    const bets = db.prepare('SELECT * FROM bets WHERE race_id = ?').all(id) as unknown as Bet[];
+      const horses = await queryAll<Horse>(tx, 'SELECT * FROM horses WHERE race_id = ?', [id]);
+      if (horses.length < 3) {
+        return {
+          errorResponse: NextResponse.json(
+            { error: 'Race must have at least 3 runners to settle top-3 podium' },
+            { status: 400 }
+          ),
+        };
+      }
 
-    // Calculate payouts
-    const settlement = calculateParimutuelSettlement(
-      bets,
-      h1.post_position,
-      h2.post_position,
-      h3.post_position
-    );
+      const h1 = horses.find(h => h.id === first_horse_id);
+      const h2 = horses.find(h => h.id === second_horse_id);
+      const h3 = horses.find(h => h.id === third_horse_id);
 
-    // Run settlement transaction
-    db.exec('BEGIN TRANSACTION;');
-    try {
-      const updateBet = db.prepare('UPDATE bets SET payout = ?, status = ? WHERE id = ?');
-      const creditUser = db.prepare('UPDATE users SET balance = balance + ? WHERE id = ?');
+      if (!h1 || !h2 || !h3) {
+        return {
+          errorResponse: NextResponse.json(
+            { error: 'One or more selected horses do not belong to this race' },
+            { status: 400 }
+          ),
+        };
+      }
 
+      const claimRace = await tx.execute({
+        sql: "UPDATE races SET status = 'SETTLED' WHERE id = ? AND status IN ('OPEN', 'LOCKED')",
+        args: [id],
+      });
+      if (claimRace.rowsAffected !== 1) {
+        return {
+          errorResponse: NextResponse.json({ error: 'Race is no longer eligible for settlement' }, { status: 409 }),
+        };
+      }
+
+      const validPositions = new Set(horses.map(h => h.post_position));
+      const bets = await queryAll<Bet>(
+        tx,
+        "SELECT * FROM bets WHERE race_id = ? AND status = 'PENDING'",
+        [id]
+      );
+
+      const settlement = calculateParimutuelSettlement(
+        bets,
+        h1.post_position,
+        h2.post_position,
+        h3.post_position,
+        validPositions
+      );
+
+      const stmts: InStatement[] = [];
       for (const bp of settlement.bet_payouts) {
-        updateBet.run(bp.payout, bp.status, bp.bet_id);
+        stmts.push({
+          sql: "UPDATE bets SET payout = ?, status = ? WHERE id = ? AND status = 'PENDING'",
+          args: [bp.payout, bp.status, bp.bet_id],
+        });
         if (bp.payout > 0) {
-          creditUser.run(bp.payout, bp.user_id);
+          stmts.push({
+            sql: 'UPDATE users SET balance = ROUND(balance + ?, 2) WHERE id = ?',
+            args: [bp.payout, bp.user_id],
+          });
         }
       }
 
-      // Record race results
-      db.prepare(`
-        INSERT INTO race_results (race_id, first_horse_id, second_horse_id, third_horse_id)
-        VALUES (?, ?, ?, ?)
-      `).run(id, first_horse_id, second_horse_id, third_horse_id);
-
-      // Update race status to SETTLED
-      db.prepare("UPDATE races SET status = 'SETTLED' WHERE id = ?").run(id);
-
-      // Broadcast settlement message to chat
       const settleAnnouncement = `🏆 SETTLED ${getRaceCode(race)} (${race.name}): 1st #${h1.post_position} ${h1.name} | 2nd #${h2.post_position} ${h2.name} | 3rd #${h3.post_position} ${h3.name}. Payouts credited!`;
-      db.prepare('INSERT INTO chat_messages (id, user_id, message, is_system) VALUES (?, null, ?, 1)').run(
-        `sys_settle_${Date.now()}`,
-        settleAnnouncement
+      stmts.push(
+        {
+          sql: 'INSERT INTO race_results (race_id, first_horse_id, second_horse_id, third_horse_id) VALUES (?, ?, ?, ?)',
+          args: [id, first_horse_id, second_horse_id, third_horse_id],
+        },
+        {
+          sql: 'INSERT INTO chat_messages (id, user_id, message, is_system) VALUES (?, null, ?, 1)',
+          args: [`sys_settle_${crypto.randomUUID()}`, settleAnnouncement],
+        }
       );
 
-      db.exec('COMMIT;');
+      await tx.batch(stmts);
 
-      return NextResponse.json({
-        message: 'Race settled successfully!',
+      return {
         settlement,
-        podium: {
-          first: h1,
-          second: h2,
-          third: h3,
-        },
-      });
-    } catch (txErr) {
-      db.exec('ROLLBACK;');
-      throw txErr;
+        podium: { first: h1, second: h2, third: h3 },
+      };
+    });
+
+    if ('errorResponse' in txResult && txResult.errorResponse) {
+      return txResult.errorResponse;
     }
+
+    return NextResponse.json({
+      message: 'Race settled successfully!',
+      settlement: txResult.settlement,
+      podium: txResult.podium,
+    });
   } catch (error) {
     console.error('Settle race error:', error);
     return NextResponse.json({ error: 'Failed to settle race' }, { status: 500 });

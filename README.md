@@ -28,22 +28,22 @@ A complete, full-stack horse racing betting web application with live stream vid
    - **Individual Bettor Rankings:** Rank, handle, club badge, chips, net profit, and win rate %.
    - **Club Derby Standings:** Aggregated team bankrolls and average member profits across rival clubs (Team Spica, Team Rigil, Team Canopus, Team Capella, and Independents).
 
-5. **Built-In Paddock & Club Live Chat**
+5. **Built-In Anonymous Paddock Live Chat**
    - Real-time chat room built right into the paddock alongside the betting slip.
-   - Shows each bettor's anonymous handle and club badge (`🌟 Team Spica`, `👑 Team Rigil`, etc.).
+   - Fully anonymous: every participant posts simply as `Neigha` with no user IDs, handles, or club tags exposed.
    - **Official Settlement Alerts:** Broadcasts real-time alerts whenever official race podium payouts are declared!
 
 6. **Race Marshall Admin Suite (`/admin`)**
-   - Protected by an admin secret key (default: `vkeiba2026`).
+   - Protected by the `ADMIN_KEY` environment variable (validated server-side with `HttpOnly` signed session cookies).
    - **Netkeiba 1-Click Race Import:** Paste any Netkeiba link (e.g. `https://en.netkeiba.com/race/shutuba.html?race_id=...`) to auto-fill the race number, stakes title, track distance, and full runner fields with real names, jockeys, and official JRA 8-bracket colors.
    - **Race Management:** Create new race paddocks with runners, jockeys, silk colors, and morning-line reference odds. One-click gate controls: **Open Wagering** $\leftrightarrow$ **Lock Gates** $\rightarrow$ **Settle & Pay Out**.
    - **Club Derby Management:** Create, edit, rename, recolor, or delete rival clubs. Live member counters track how many bettors belong to each team. Safe deletion automatically reassigns existing bettors.
 
 ---
 
-## 🚀 Quick Start (Running Locally)
+## 🚀 Quick Start (Running Locally or on Vercel + Turso)
 
-The app is built with Next.js, Tailwind CSS, and uses Node's native SQLite engine (zero external database setup required).
+The app is built with Next.js, Tailwind CSS, and uses `@libsql/client` — supporting both zero-config local SQLite (`file:data/vkeiba.db`) and remote **Turso** databases (`TURSO_DATABASE_URL` + `TURSO_AUTH_TOKEN`).
 
 ```bash
 cd /home/pete/vkeiba
@@ -56,14 +56,23 @@ npm run build
 npm run start -- -p 3000
 ```
 
+### Deploying to Vercel + Turso
+Set these environment variables in Vercel Project Settings:
+* `ADMIN_KEY` — strong random secret for `/admin`
+* `TURSO_DATABASE_URL` — e.g. `libsql://your-db-name.turso.io`
+* `TURSO_AUTH_TOKEN` — your Turso database auth token
+
 Open [http://localhost:3000](http://localhost:3000) in your browser.
 
 ---
 
 ## 🔐 Admin Access
 
-Navigate to [http://localhost:3000/admin](http://localhost:3000/admin)
-* **Default Secret Key:** `vkeiba2026` (Customizable via `ADMIN_KEY` environment variable).
+Set `ADMIN_KEY` in `.env.local` (or your server environment) before starting the app, then navigate to [http://localhost:3000/admin](http://localhost:3000/admin):
+
+```bash
+ADMIN_KEY=your-strong-random-secret npm run dev
+```
 
 ---
 

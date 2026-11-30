@@ -94,7 +94,9 @@ export default function BettingSlip({
     return () => clearInterval(timer);
   }, []);
 
-  const numStake = Number(stake) || 0;
+  const numStake = Number(stake);
+  const isValidStake =
+    Number.isFinite(numStake) && numStake >= 1 && Math.round(numStake * 100) / 100 === numStake;
   const isPostTimePassed = race?.closes_at ? now >= new Date(race.closes_at).getTime() : false;
   const isLocked = !race || race.status !== 'OPEN' || isPostTimePassed;
 
@@ -135,8 +137,8 @@ export default function BettingSlip({
       setMessage({ type: 'error', text: 'Please complete your runner selections first.' });
       return;
     }
-    if (numStake <= 0) {
-      setMessage({ type: 'error', text: 'Enter a valid chip stake.' });
+    if (!isValidStake) {
+      setMessage({ type: 'error', text: 'Enter a valid chip stake (minimum 1 PTS, up to 2 decimals).' });
       return;
     }
     if (numStake > user.balance) {
@@ -152,7 +154,6 @@ export default function BettingSlip({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-user-token': localStorage.getItem('vkeiba_token') || '',
         },
         body: JSON.stringify({
           race_id: race.id,
@@ -452,10 +453,14 @@ export default function BettingSlip({
           ) : (
             <button
               onClick={handlePlaceBet}
-              disabled={loading || !isValidSelection || numStake <= 0}
+              disabled={loading || !isValidSelection || !isValidStake}
               className="w-full py-3.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl text-sm transition-all shadow-lg shadow-emerald-900/40 flex items-center justify-center space-x-2 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
             >
-              <span>{loading ? 'Submitting Wager...' : `Place ${currentBetDef.label} Bet (${numStake} PTS)`}</span>
+              <span>
+                {loading
+                  ? 'Submitting Wager...'
+                  : `Place ${currentBetDef.label} Bet (${isValidStake ? numStake : 0} PTS)`}
+              </span>
               <ArrowRight className="w-4 h-4" />
             </button>
           )}

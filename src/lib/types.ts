@@ -8,7 +8,7 @@ export interface Club {
 
 export interface User {
   id: string;
-  token: string;
+  token?: string;
   display_name: string;
   club_id: string;
   balance: number;
@@ -116,13 +116,10 @@ export interface ClubLeaderboardEntry {
 
 export interface ChatMessage {
   id: string;
-  user_id?: string;
   display_name?: string;
-  club_name?: string;
-  club_badge?: string;
-  club_color?: string;
   message: string;
   is_system: boolean;
+  is_mine?: boolean;
   created_at: string;
 }
 

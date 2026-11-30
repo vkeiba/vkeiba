@@ -2,9 +2,10 @@
 
 import React, { useState } from 'react';
 import { Tv, ChevronDown, ChevronUp, ExternalLink } from 'lucide-react';
+import { StreamType, validateAndNormalizeStreamUrl } from '@/lib/streams';
 
 interface LiveStreamEmbedProps {
-  streamType: 'youtube' | 'kick' | 'none';
+  streamType: StreamType;
   streamUrl: string;
 }
 
@@ -15,28 +16,12 @@ export default function LiveStreamEmbed({ streamType, streamUrl }: LiveStreamEmb
     return null;
   }
 
-  // Helper to format embed source
-  let embedSrc = streamUrl;
-  let providerLabel = 'Live Stream';
-
-  if (streamType === 'kick') {
-    providerLabel = 'Kick Stream';
-    // If user provided a raw kick URL like kick.com/channelname, player.kick.com/channelname, or just channelname
-    const channel = streamUrl
-      .replace(/https?:\/\/(www\.|player\.)?kick\.com\/?/, '')
-      .split('?')[0]
-      .replace(/\/$/, '');
-    embedSrc = `https://player.kick.com/${channel}?autoplay=true&muted=false`;
-  } else if (streamType === 'youtube') {
-    providerLabel = 'YouTube Live';
-    if (!streamUrl.includes('embed/')) {
-      // Extract video ID from youtube.com/watch?v=xyz or youtu.be/xyz
-      const match = streamUrl.match(/(?:youtu\.be\/|youtube\.com\/(?:watch\?v=|live\/|embed\/))([a-zA-Z0-9_-]{11})/);
-      if (match && match[1]) {
-        embedSrc = `https://www.youtube-nocookie.com/embed/${match[1]}?autoplay=1&mute=0`;
-      }
-    }
+  const normalized = validateAndNormalizeStreamUrl(streamType, streamUrl);
+  if (!normalized.ok || !normalized.embedUrl) {
+    return null;
   }
+
+  const providerLabel = streamType === 'kick' ? 'Kick Stream' : 'YouTube Live';
 
   return (
     <div className="bg-zinc-950 border border-zinc-800 rounded-2xl overflow-hidden shadow-xl mb-6">
@@ -53,7 +38,7 @@ export default function LiveStreamEmbed({ streamType, streamUrl }: LiveStreamEmb
 
         <div className="flex items-center space-x-2">
           <a
-            href={streamUrl}
+            href={normalized.externalUrl}
             target="_blank"
             rel="noopener noreferrer"
             className="p-1 text-zinc-500 hover:text-zinc-300 text-xs flex items-center space-x-1 transition-colors"
@@ -75,8 +60,10 @@ export default function LiveStreamEmbed({ streamType, streamUrl }: LiveStreamEmb
       {isExpanded && (
         <div className="relative aspect-video w-full bg-black">
           <iframe
-            src={embedSrc}
+            src={normalized.embedUrl}
             className="w-full h-full border-0"
+            sandbox="allow-scripts allow-same-origin allow-presentation allow-popups"
+            referrerPolicy="strict-origin-when-cross-origin"
             allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
             allowFullScreen
           />
